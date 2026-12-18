@@ -74,6 +74,26 @@ enum Cmd {
         #[arg(long, default_value_t = 20)]
         timeout: u64,
     },
+    /// 照設定檔爬網站，文件附加到 JSONL
+    Crawl {
+        /// 爬蟲設定檔（JSON）
+        config: PathBuf,
+        /// 輸出的文件 JSONL（附加）
+        #[arg(short = 'o', long = "out")]
+        out: PathBuf,
+        /// 狀態檔：有的話接著爬，爬的時候定期存
+        #[arg(long)]
+        state: Option<PathBuf>,
+        /// 蓋過設定檔的 maxPages
+        #[arg(long)]
+        max_pages: Option<usize>,
+        /// 蓋過設定檔的 concurrency
+        #[arg(long)]
+        concurrency: Option<usize>,
+        /// 不印每頁的訊息
+        #[arg(long)]
+        quiet: bool,
+    },
     /// 把本機 HTML 檔轉成文件
     Extract {
         file: PathBuf,
@@ -220,6 +240,14 @@ fn run(cli: Cli) -> Result<()> {
             json,
             timeout,
         } => cmd_fetch(&url, links, json, timeout),
+        Cmd::Crawl {
+            config,
+            out,
+            state,
+            max_pages,
+            concurrency,
+            quiet,
+        } => cmd_crawl(&config, &out, state.as_deref(), max_pages, concurrency, quiet),
         Cmd::Extract {
             file,
             base,
@@ -277,6 +305,89 @@ fn cmd_fetch(url: &str, links: bool, json: bool, timeout: u64) -> Result<()> {
     if !r.ok() {
         bail!("HTTP {}", r.status);
     }
+    Ok(())
+}
+
+fn cmd_crawl(
+    config: &Path,
+    out: &Path,
+    state: Option<&Path>,
+    max_pages: Option<usize>,
+    concurrency: Option<usize>,
+    quiet: bool,
+) -> Result<()> {
+    use rusearch::crawl::{CrawlConfig, CrawlEnv, CrawlState, crawl};
+    use std::io::Write;
+    let text = std::fs::read_to_string(config)
+        .with_context(|| format!("讀不到設定檔 {}", config.display()))?;
+    let mut cfg = CrawlConfig::from_json(&text)
+        .with_context(|| format!("設定檔 {} 有誤", config.display()))?;
+    if let Some(n) = max_pages {
+        cfg.max_pages = n;
+    }
+    if let Some(n) = concurrency {
+        cfg.concurrency = n;
+    }
+    if cfg.filter.is_some() {
+        bail!("設定檔的 filter 從 v0.6 起支援");
+    }
+    let mut st = CrawlState::init(&cfg);
+    if let Some(sp) = state
+        && sp.exists()
+    {
+        st = serde_json::from_str(&std::fs::read_to_string(sp)?)
+            .with_context(|| format!("狀態檔 {} 有誤", sp.display()))?;
+        eprintln!(
+            "接續爬取：已抓 {} 頁，佇列還有 {} 個網址",
+            st.fetched,
+            st.queue.len()
+        );
+    }
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(out)
+        .with_context(|| format!("寫不了 {}", out.display()))?;
+    let mut w = std::io::BufWriter::new(f);
+    let t0 = Instant::now();
+    let mut emit = |d: &rusearch::doc::Doc| -> Result<()> {
+        writeln!(w, "{}", d.to_json_line())?;
+        w.flush()?;
+        if !quiet {
+            eprintln!("收錄：{}", d.url);
+        }
+        Ok(())
+    };
+    let accept = |_: &rusearch::doc::Doc| None;
+    let mut log = |m: &str| {
+        if !quiet {
+            eprintln!("{m}");
+        }
+    };
+    let mut checkpoint = |s: &CrawlState| -> Result<()> {
+        if let Some(sp) = state {
+            let tmp = sp.with_extension("tmp");
+            std::fs::write(&tmp, serde_json::to_string(s)? + "\n")?;
+            std::fs::rename(&tmp, sp)?;
+        }
+        Ok(())
+    };
+    let env = CrawlEnv {
+        emit: &mut emit,
+        accept: &accept,
+        log: &mut log,
+        checkpoint_every: 20,
+        checkpoint: &mut checkpoint,
+    };
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+    let st = rt.block_on(crawl(&cfg, env, st))?;
+    eprintln!(
+        "抓了 {} 頁，收錄 {} 份，佇列還有 {} 個，{:.1} 秒",
+        st.fetched,
+        st.emitted,
+        st.queue.len(),
+        t0.elapsed().as_secs_f64()
+    );
     Ok(())
 }
 

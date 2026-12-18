@@ -5,8 +5,11 @@
 
 pub use rusearch_core::*;
 
+pub mod crawl;
 pub mod fetch;
+pub mod glob;
 pub mod html;
+pub mod robots;
 pub mod urlx;
 pub mod util;
 

@@ -69,6 +69,30 @@ rusearch extract page.html --base https://example.org/page.html --json
   純文字和 Markdown 用第一行當標題，網址當連結。ETag、Last-Modified 記在 `meta`，之後更新用條件請求。
 - `file://` 網址直接讀本機檔案。
 
+### 爬網站
+
+```sh
+rusearch crawl config/example-site.json -o pages.jsonl --state crawl-state.json
+rusearch index pages.jsonl -o idx
+```
+
+設定檔（JSON，欄位和 leansearch 相同，多了 `concurrency`）：
+
+| 欄位 | 意思 | 預設 |
+|---|---|---|
+| `seeds` | 起始網址 | 必填 |
+| `allowHosts` | 允許的主機（可用 `*`），空的話只爬起始網址的主機 | `[]` |
+| `include` / `exclude` | 網址要符合其中一個樣式 / 符合就不收 | `[]` |
+| `maxPages` / `maxDepth` / `maxQueue` | 最多抓幾頁、跟幾層連結、佇列多長 | 100 / 3 / 100000 |
+| `delayMs` | 同一主機兩次請求的間隔（robots.txt 的 Crawl-delay 較長時用它） | 1000 |
+| `concurrency` | 同時抓幾個網址；同一主機永遠一次一個 | 8 |
+| `respectRobots` / `followNofollow` | 遵守 robots.txt / 跟 `rel=nofollow` 的連結 | `true` / `false` |
+| `userAgent`、`timeoutSec`、`maxBytes` | User-Agent 名稱、逾時、內文上限 | `rusearch`、20、5000000 |
+
+- 大致廣度優先；多個網站同時抓，每個網站照自己的間隔排隊，不會因為一個慢網站卡住別的。
+- 有 `--state` 時每 20 頁存一次狀態（進行中的網址也記下來），中斷後再跑同一個指令接著爬，輸出附加到同一個檔案。
+- `<meta name=robots>` 的 noindex 不收、nofollow 不跟連結；轉址後的網址也要符合條件。
+
 ### 給 rucloud 網站用
 
 ```sh
@@ -91,6 +115,7 @@ node scripts/wasm-smoke.mjs target/wasm32-unknown-unknown/wasm/rusearch_wasm.was
 | `crates/wasm/src/lib.rs` | wasm 介面（`load`、`search`、`doc`、`stats`） |
 | `src/main.rs` | 命令列 |
 | `src/fetch.rs` | 抓網頁（reqwest）、編碼判斷、回應轉文件 |
+| `src/crawl.rs`、`src/robots.rs`、`src/glob.rs` | 爬蟲、robots.txt、網址樣式 |
 | `src/html.rs`、`src/urlx.rs`、`src/util.rs` | HTML 轉文字、URL 正規化、日期等工具 |
 
 ## 授權

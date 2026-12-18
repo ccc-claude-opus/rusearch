@@ -1,0 +1,11 @@
+{
+  "seeds": ["https://lean-lang.org/documentation/"],
+  "allowHosts": ["lean-lang.org", "*.lean-lang.org"],
+  "include": ["https://lean-lang.org/*"],
+  "exclude": ["*.pdf", "*.zip", "*/search?*"],
+  "maxPages": 200,
+  "maxDepth": 3,
+  "delayMs": 1000,
+  "concurrency": 4,
+  "respectRobots": true
+}

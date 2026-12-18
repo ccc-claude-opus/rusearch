@@ -1,5 +1,16 @@
 # 變更紀錄
 
+## v0.5 — 爬蟲
+- `rusearch crawl 設定檔.json -o 輸出.jsonl [--state 狀態檔] [--max-pages N] [--concurrency N] [--quiet]`。
+- 設定檔欄位同 leansearch（`seeds`、`allowHosts`、`include`、`exclude`、`maxPages`、`maxDepth`、`maxQueue`、`delayMs`、
+  `respectRobots`、`followNofollow`、`userAgent`、`timeoutSec`、`maxBytes`），加上 `concurrency`（預設 8）；拼錯欄位會報錯。
+- 用 tokio 同時抓多個網站：同一主機（含埠）一次一個請求、間隔 `delayMs` 或 robots.txt 的 Crawl-delay，
+  主機在等的時候先抓別的主機。兩個網站同時爬的測試：時間沒有加倍，每個網站的請求間隔都夠。
+- robots.txt（RFC 9309）：依 User-agent 分組、`*` 與 `$`、最長規則優先、Crawl-delay；4xx 全部允許，5xx 或連不上全部不爬。
+- 狀態檔（JSON，格式同 leansearch）：佇列含進行中的網址、看過的網址、計數；每 20 頁存一次，先寫暫存檔再改名。
+- 網址樣式比對（`*`、`?`）。
+- 測試網站 `tests/fixtures/site`（robots.txt、noindex、nofollow、轉址、純文字、中文頁）。
+
 ## v0.4 — 抓網頁、HTML 轉文字、編碼
 - `rusearch fetch 網址 [--links] [--json] [--timeout 秒]`：用 reqwest 抓一頁（rustls、HTTP/2、gzip），
   逾時、內文上限 5 MB（邊讀邊算，`Content-Length` 太大就不讀）、最多轉址 5 次，錯誤分成逾時、連不上、轉址太多、太大。

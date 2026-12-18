@@ -83,7 +83,7 @@ v0.2 自己寫的引擎和它用同一個分詞器比較（8.2 萬份中文文�
 - 用 reqwest 抓網頁：逾時、大小上限、User-Agent、轉址、Content-Type、gzip。
 - 命令列：`fetch 網址 [--links] [--json]`、`extract page.html --base 網址 [--json]`。
 
-### v0.5 爬蟲
+### v0.5 爬蟲 ✅
 - 設定檔欄位同 leansearch（`seeds`、`allowHosts`、`include`、`exclude`、`maxPages`、`maxDepth`、`delayMs`、`respectRobots`、`followNofollow`、`filter`），加 `concurrency`。
 - tokio：每個主機一條佇列、遵守延遲與 robots.txt（含 Crawl-delay），不同主機同時抓；廣度優先、去重、`--state` 續爬。
 - 用測試裡的本機假網站測。

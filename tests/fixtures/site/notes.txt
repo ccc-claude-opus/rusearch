@@ -1,0 +1,2 @@
+Plain notes
+Rust is a systems language.
