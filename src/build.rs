@@ -5,7 +5,7 @@
 
 use crate::doc::Doc;
 use crate::score::{CorpusStats, FIELD_GAP, NUM_FIELDS, Norms, Tf};
-use crate::tokenize::{Mode, for_each_token};
+use crate::tokenize::{Grams, for_each_token};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
@@ -32,6 +32,7 @@ pub struct MemIndex {
     pub postings: Vec<TermPostings>,
     pub norms: Vec<Norms>,
     pub stats: CorpusStats,
+    pub grams: Grams,
 }
 
 /// 一份文件分詞的結果：(本地詞編號, 位置, 欄位)
@@ -49,6 +50,7 @@ struct Chunk {
 
 fn tokenize_doc(
     d: &Doc,
+    grams: Grams,
     ids: &mut FxHashMap<String, u32>,
     terms: &mut Vec<String>,
     out: &mut DocTokens,
@@ -60,8 +62,7 @@ fn tokenize_doc(
     let mut base = 0u32;
     for (f, text) in fields.iter().enumerate() {
         let mut maxpos = 0u32;
-        let mut count = 0u32;
-        for_each_token(text, Mode::Index, |t, span| {
+        for_each_token(text, grams, |t, span| {
             let tid = match ids.get(t) {
                 Some(&id) => id,
                 None => {
@@ -73,14 +74,14 @@ fn tokenize_doc(
             };
             out.occ.push((tid, base + span.pos, f as u8));
             maxpos = maxpos.max(span.pos + 1);
-            count += 1;
         });
-        out.norms[f] = count;
+        // 欄位長度用位置數（詞和字的個數），和 n 字切法無關
+        out.norms[f] = maxpos;
         base += maxpos + FIELD_GAP;
     }
 }
 
-fn build_chunk(docs: &[Doc], first_doc: u32) -> Chunk {
+fn build_chunk(docs: &[Doc], first_doc: u32, grams: Grams) -> Chunk {
     let mut ids: FxHashMap<String, u32> = FxHashMap::default();
     let mut terms = Vec::new();
     let mut postings: Vec<TermPostings> = Vec::new();
@@ -90,7 +91,7 @@ fn build_chunk(docs: &[Doc], first_doc: u32) -> Chunk {
         norms: [0; NUM_FIELDS],
     };
     for (i, d) in docs.iter().enumerate() {
-        tokenize_doc(d, &mut ids, &mut terms, &mut dt);
+        tokenize_doc(d, grams, &mut ids, &mut terms, &mut dt);
         norms.push(dt.norms);
         if postings.len() < terms.len() {
             postings.resize_with(terms.len(), TermPostings::default);
@@ -122,14 +123,21 @@ fn build_chunk(docs: &[Doc], first_doc: u32) -> Chunk {
 impl MemIndex {
     /// 平行建索引。文件編號就是 `docs` 的順序。
     pub fn build(docs: &[Doc]) -> MemIndex {
+        Self::build_with(docs, Grams::default())
+    }
+
+    pub fn build_with(docs: &[Doc], grams: Grams) -> MemIndex {
         let threads = rayon::current_num_threads().max(1);
         let chunk_size = (docs.len() / (threads * 4)).clamp(64, 4096);
         let chunks: Vec<Chunk> = docs
             .par_chunks(chunk_size)
             .enumerate()
-            .map(|(ci, c)| build_chunk(c, (ci * chunk_size) as u32))
+            .map(|(ci, c)| build_chunk(c, (ci * chunk_size) as u32, grams))
             .collect();
-        let mut idx = MemIndex::default();
+        let mut idx = MemIndex {
+            grams,
+            ..Default::default()
+        };
         for c in chunks {
             idx.norms.extend_from_slice(&c.norms);
             for (t, tp) in c.terms.into_iter().zip(c.postings) {
@@ -249,6 +257,14 @@ impl crate::search::IndexRead for MemIndex {
             let cnt: u32 = tp.tfs[k].iter().sum();
             out.extend_from_slice(&tp.positions[start as usize..(start + cnt) as usize]);
         }
+    }
+    fn grams(&self) -> Grams {
+        self.grams
+    }
+    fn prefix_terms(&self, prefix: &str, out: &mut Vec<String>) {
+        out.clear();
+        out.extend(self.terms.iter().filter(|t| t.starts_with(prefix)).cloned());
+        out.sort_unstable();
     }
     fn for_each_posting(&self, term: &str, f: &mut dyn FnMut(u32, &Tf)) {
         if let Some(tp) = self.get(term) {

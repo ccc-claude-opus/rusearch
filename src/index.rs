@@ -11,7 +11,8 @@
 use crate::doc::Doc;
 use crate::score::{CorpusStats, NUM_FIELDS, Norms, Tf};
 use crate::search::IndexRead;
-use crate::segment::{BodyMode, Segment, write_segment};
+use crate::segment::{BodyMode, Segment, write_segment_with};
+use crate::tokenize::Grams;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -97,6 +98,16 @@ impl Index {
             }
         }
         bases.push(acc);
+        if let Some(s0) = segments.first()
+            && let Some(s) = segments.iter().find(|s| s.meta.grams != s0.meta.grams)
+        {
+            bail!(
+                "{} 的分段 n 字切法不一致（{} 和 {}），請重建索引",
+                dir.display(),
+                s0.meta.grams.name(),
+                s.meta.grams.name()
+            );
+        }
         Ok(Index {
             dir: dir.to_path_buf(),
             manifest,
@@ -108,6 +119,11 @@ impl Index {
 
     /// 建新索引（目錄裡原有的索引會被換掉）。`docs` 的 id 要不重複。
     pub fn create(dir: &Path, docs: &[Doc], body: BodyMode) -> Result<Index> {
+        Self::create_with(dir, docs, body, Grams::default())
+    }
+
+    /// 指定不分詞文字的 n 字切法建索引。
+    pub fn create_with(dir: &Path, docs: &[Doc], body: BodyMode, grams: Grams) -> Result<Index> {
         prepare_dir(dir)?;
         let mut m = Manifest::empty();
         if let Ok(old) = Manifest::read(dir) {
@@ -118,7 +134,7 @@ impl Index {
         if seg_dir.exists() {
             std::fs::remove_dir_all(&seg_dir)?;
         }
-        write_segment(&seg_dir, docs, body)?;
+        write_segment_with(&seg_dir, docs, body, grams)?;
         m.segments.push(SegEntry { name });
         m.write(dir)?;
         remove_unlisted(dir, &m)?;
@@ -205,6 +221,27 @@ impl IndexRead for Index {
     fn positions(&self, term: &str, doc: u32, out: &mut Vec<u32>) {
         let (s, d) = self.locate(doc);
         self.segments[s].positions(term, d, out);
+    }
+    fn grams(&self) -> Grams {
+        self.segments.first().map(|s| s.meta.grams).unwrap_or_default()
+    }
+    fn prefix_terms(&self, prefix: &str, out: &mut Vec<String>) {
+        out.clear();
+        let mut tmp = Vec::new();
+        for s in &self.segments {
+            s.prefix_terms(prefix, &mut tmp);
+            out.append(&mut tmp);
+        }
+        if self.segments.len() > 1 {
+            out.sort_unstable();
+            out.dedup();
+        }
+    }
+    fn for_each_prefix_posting(&self, prefix: &str, f: &mut dyn FnMut(u32, &Tf)) {
+        for (k, s) in self.segments.iter().enumerate() {
+            let base = self.bases[k];
+            s.for_each_prefix_posting(prefix, &mut |d, tf| f(base + d, tf));
+        }
     }
     fn for_each_posting(&self, term: &str, f: &mut dyn FnMut(u32, &Tf)) {
         for (k, s) in self.segments.iter().enumerate() {

@@ -1,6 +1,6 @@
 //! 搜尋結果摘要：在內文裡找查詢詞最密的一段，命中處用 `【】` 標出。
 
-use crate::tokenize::{Mode, for_each_token};
+use crate::tokenize::{Piece, QPiece, for_each_piece};
 use std::collections::HashSet;
 
 /// 摘要預設長度（字元數）。
@@ -49,22 +49,63 @@ pub fn prefix_chars(s: &str, n: usize) -> String {
     }
 }
 
-/// 做摘要。`terms` 是查詢詞（已分詞、小寫）。
-pub fn snippet(body: &str, terms: &[String], max_chars: usize) -> String {
+/// 文字裡符合查詢片段的地方：(開始位元組, 結束位元組, 片段編號)。
+/// 詞要整個相同；不分詞文字的一段要在同一段裡連續出現。
+pub fn find_hits(text: &str, pieces: &[QPiece]) -> Vec<(usize, usize, usize)> {
+    let words: Vec<(usize, &str)> = pieces
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| match p {
+            QPiece::Word(w) => Some((i, w.as_str())),
+            _ => None,
+        })
+        .collect();
+    let runs: Vec<(usize, &[String])> = pieces
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| match p {
+            QPiece::Run(u) if !u.is_empty() => Some((i, u.as_slice())),
+            _ => None,
+        })
+        .collect();
+    let mut hits = Vec::new();
+    if words.is_empty() && runs.is_empty() {
+        return hits;
+    }
+    for_each_piece(text, |p| match p {
+        Piece::Word { term, span } => {
+            if let Some(&(i, _)) = words.iter().find(|w| w.1 == term) {
+                hits.push((span.start, span.end, i));
+            }
+        }
+        Piece::Run { units, norm, .. } => {
+            for &(qi, q) in &runs {
+                if q.len() > units.len() {
+                    continue;
+                }
+                for s in 0..=units.len() - q.len() {
+                    if q
+                        .iter()
+                        .enumerate()
+                        .all(|(k, u)| &norm[units[s + k].ns..units[s + k].ne] == u)
+                    {
+                        hits.push((units[s].start, units[s + q.len() - 1].end, qi));
+                    }
+                }
+            }
+        }
+    });
+    hits.sort_unstable();
+    hits
+}
+
+/// 做摘要。`pieces` 是查詢片段（[`crate::tokenize::query_pieces`]）。
+pub fn snippet(body: &str, pieces: &[QPiece], max_chars: usize) -> String {
     let text = collapse_ws(cut(body, SCAN_BYTES));
     if text.is_empty() {
         return String::new();
     }
-    let set: HashSet<&str> = terms.iter().map(|s| s.as_str()).collect();
-    // 命中的 (開始位元組, 結束位元組, 詞)
-    let mut hits: Vec<(usize, usize, String)> = Vec::new();
-    if !set.is_empty() {
-        for_each_token(&text, Mode::Index, |t, s| {
-            if set.contains(t) {
-                hits.push((s.start, s.end, t.to_string()));
-            }
-        });
-    }
+    let hits = find_hits(&text, pieces);
     if hits.is_empty() {
         return prefix_chars(&text, max_chars);
     }
@@ -85,7 +126,7 @@ pub fn snippet(body: &str, terms: &[String], max_chars: usize) -> String {
         while j + 1 < hc.len() && hc[j + 1].1 <= start + max_chars {
             j += 1;
         }
-        let distinct: HashSet<&str> = hits[i..=j].iter().map(|h| h.2.as_str()).collect();
+        let distinct: HashSet<usize> = hits[i..=j].iter().map(|h| h.2).collect();
         let cand = (distinct.len(), j - i + 1, start);
         if cand.0 > best.0 || (cand.0 == best.0 && cand.1 > best.1) {
             best = cand;
@@ -163,34 +204,35 @@ pub fn snippet(body: &str, terms: &[String], max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tokenize::query_pieces;
+
+    fn sn(body: &str, q: &str, n: usize) -> String {
+        snippet(body, &query_pieces(q), n)
+    }
 
     #[test]
     fn highlight() {
-        let s = snippet(
-            "A proof search tactic for Lean 4.",
-            &["proof".into(), "lean".into()],
-            160,
-        );
+        let s = sn("A proof search tactic for Lean 4.", "proof lean", 160);
         assert_eq!(s, "A 【proof】 search tactic for 【Lean】 4.");
     }
 
     #[test]
-    fn cjk_merge() {
-        let s = snippet("中文常用雙字切詞", &["雙字".into(), "字".into()], 160);
-        assert_eq!(s, "中文常用【雙字】切詞");
+    fn cjk_runs() {
+        assert_eq!(sn("中文常用雙字切詞", "雙字 字", 160), "中文常用【雙字】切詞");
+        assert_eq!(sn("東京タワーに行く", "ﾀﾜｰ", 160), "東京【タワー】に行く");
     }
 
     #[test]
     fn window() {
         let body = format!("{} needle here {}", "x ".repeat(200), "y ".repeat(200));
-        let s = snippet(&body, &["needle".into()], 40);
+        let s = sn(&body, "needle", 40);
         assert!(s.starts_with('…') && s.ends_with('…'));
         assert!(s.contains("【needle】"));
     }
 
     #[test]
     fn no_hit_prefix() {
-        assert_eq!(snippet("abc   def", &["zzz".into()], 160), "abc def");
+        assert_eq!(sn("abc   def", "zzz", 160), "abc def");
         assert_eq!(prefix_chars("一二三四五", 3), "一二三…");
     }
 }

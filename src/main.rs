@@ -6,9 +6,9 @@ use rusearch::engine::{QueryOptions, make_snippet, run_query};
 use rusearch::index::Index;
 use rusearch::render::{self, HitView, ResultsView};
 use rusearch::score::{CorpusStats, FIELD_NAMES, NUM_FIELDS};
-use rusearch::search::{IndexRead, MatchMode, Query, search_query};
+use rusearch::search::{Clause, IndexRead, MatchMode, Query, search_query};
 use rusearch::segment::BodyMode;
-use rusearch::tokenize::{tokenize, tokenize_query};
+use rusearch::tokenize::{Grams, tokenize};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -33,6 +33,9 @@ enum Cmd {
         /// 內文存法：full（全文）、summary（開頭 300 字）、none（不存）
         #[arg(long, default_value = "full")]
         body: String,
+        /// 中日韓泰等不分詞文字的 n 字切法：biend（預設）、unibi、uni、unibitri
+        #[arg(long, default_value = "biend")]
+        grams: String,
     },
     /// 文件數、詞數、大小
     Stats {
@@ -44,9 +47,12 @@ enum Cmd {
     },
     /// 顯示分詞結果
     Tokenize {
-        /// 用查詢模式（中文只切雙字）
+        /// 顯示查詢會用的條件和片語
         #[arg(long)]
         query: bool,
+        /// n 字切法
+        #[arg(long, default_value = "biend")]
+        grams: String,
         text: Vec<String>,
     },
 }
@@ -134,16 +140,34 @@ fn main() {
 fn run(cli: Cli) -> Result<()> {
     match cli.cmd {
         Cmd::Search(a) => cmd_search(parse_search(a.args)?),
-        Cmd::Index { file, out, body } => cmd_index(file, out, BodyMode::parse(&body)?),
+        Cmd::Index {
+            file,
+            out,
+            body,
+            grams,
+        } => cmd_index(file, out, BodyMode::parse(&body)?, parse_grams(&grams)?),
         Cmd::Stats { index, file } => cmd_stats(index, file),
-        Cmd::Tokenize { query, text } => {
+        Cmd::Tokenize { query, grams, text } => {
             let t = text.join(" ");
-            let toks = if query {
-                tokenize_query(&t)
+            let g = parse_grams(&grams)?;
+            if query {
+                let q = Query::parse(&t, g);
+                let cl: Vec<String> = q
+                    .clauses
+                    .iter()
+                    .map(|c| match c {
+                        Clause::Term(t) => t.clone(),
+                        Clause::Prefix(p) => format!("{p}*"),
+                    })
+                    .collect();
+                println!("{}", cl.join(" | "));
+                for ph in &q.phrases {
+                    let v: Vec<String> = ph.iter().map(|(t, p)| format!("{t}@{p}")).collect();
+                    println!("片語：{}", v.join(" "));
+                }
             } else {
-                tokenize(&t)
-            };
-            println!("{}", toks.join(" | "));
+                println!("{}", tokenize(&t, g).join(" | "));
+            }
             Ok(())
         }
     }
@@ -183,8 +207,8 @@ fn cmd_search(a: SearchArgs) -> Result<()> {
     let docs = read_jsonl(&PathBuf::from(file))?;
     let t0 = Instant::now();
     let idx = MemIndex::build(&docs);
-    let q = Query::parse(&query);
-    let terms = &q.terms;
+    let q = Query::parse(&query, idx.grams);
+    let terms = &q.pieces;
     let out = search_query(&idx, &q, opts.mode, opts.offset, opts.n);
     let hits: Vec<HitView> = out
         .hits
@@ -206,11 +230,15 @@ fn cmd_search(a: SearchArgs) -> Result<()> {
     print_results(&r, a.json)
 }
 
-fn cmd_index(file: PathBuf, out: PathBuf, body: BodyMode) -> Result<()> {
+fn parse_grams(s: &str) -> Result<Grams> {
+    Grams::parse(s).ok_or_else(|| anyhow::anyhow!("不認得的 n 字切法：{s}（可用 biend、unibi、uni、unibitri）"))
+}
+
+fn cmd_index(file: PathBuf, out: PathBuf, body: BodyMode, grams: Grams) -> Result<()> {
     let t0 = Instant::now();
     let docs = read_jsonl(&file)?;
     let t1 = Instant::now();
-    let idx = Index::create(&out, &docs, body)?;
+    let idx = Index::create_with(&out, &docs, body, grams)?;
     let t2 = Instant::now();
     eprintln!(
         "{} 份文件，讀檔 {:.2} 秒，建索引 {:.2} 秒，索引 {}",
@@ -252,6 +280,7 @@ fn cmd_stats(index: Option<PathBuf>, file: Option<PathBuf>) -> Result<()> {
         println!("分段數：{}", idx.segments.len());
         println!("詞數：{:?}", idx.num_terms());
         println!("內文存法：{}", idx.body_mode().name());
+        println!("n 字切法：{}", idx.grams().name());
         println!("索引大小：{}", human_bytes(idx.disk_bytes()));
         return Ok(());
     }

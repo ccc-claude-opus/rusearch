@@ -3,10 +3,11 @@
 //! ```text
 //! seg-000001/
 //!   meta.json       格式版本、文件數、詞數、內文存法、各欄位總長度（最後寫，有它才算完整）
-//!   terms.fst       詞 → terms.bin 裡的位置
-//!   terms.bin       每個詞：df、postings 位置、positions 位置、各欄位最大詞頻與最短長度（varint）
-//!   postings.bin    見 postings.rs
-//!   positions.bin   見 postings.rs
+//!   terms.fst       詞 → postings.bin 裡這個詞的記錄位置
+//!   postings.bin    每個詞一筆記錄：df、postings 長度（varint）、
+//!                   df > 128 時再接各欄位最大詞頻與最短長度（6 個 varint）、
+//!                   postings、位置（格式見 postings.rs）。沒有另外的詞典檔，
+//!                   出現一兩次的詞（中文雙字大多如此）只多 2 位元組。
 //!   norms.bin       "RSN1" + 每份文件三個 u32（標題、標籤、內文的詞數）
 //!   ids.fst         文件 id → 文件編號
 //!   head.zst/.idx   文件（不含內文）的 JSON
@@ -15,11 +16,12 @@
 
 use crate::build::MemIndex;
 use crate::doc::Doc;
-use crate::postings::{Bound, Cursor, EncodedTerm, encode_term};
+use crate::postings::{BLOCK, Bound, Cursor, EncodedTerm, encode_term};
 use crate::score::{CorpusStats, NUM_FIELDS, Norms, Tf};
 use crate::search::IndexRead;
 use crate::snippet::prefix_chars;
 use crate::store::{Bytes, Store, write_store};
+use crate::tokenize::Grams;
 use crate::varint;
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
@@ -28,7 +30,7 @@ use serde_json::{Map, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-pub const FORMAT: u32 = 1;
+pub const FORMAT: u32 = 2;
 /// `--body summary` 留的字數
 pub const SUMMARY_CHARS: usize = 300;
 const NORMS_MAGIC: &[u8; 4] = b"RSN1";
@@ -91,6 +93,13 @@ pub struct SegmentMeta {
     pub num_terms: u64,
     pub body: BodyMode,
     pub total_len: [u64; NUM_FIELDS],
+    /// 不分詞文字的 n 字切法（舊索引沒有這欄，是單字加雙字）
+    #[serde(default = "old_grams")]
+    pub grams: Grams,
+}
+
+fn old_grams() -> Grams {
+    Grams::UniBi
 }
 
 /// 文件庫裡的文件（不含內文）。
@@ -116,50 +125,67 @@ struct HeadOwned {
     meta: Map<String, Value>,
 }
 
-/// 一個詞在 terms.bin 裡的資料。
+/// 一個詞的資料。
 #[derive(Debug, Clone, Copy)]
 pub struct TermInfo {
     pub df: u32,
+    /// postings 在 postings.bin 裡的起點
     pub post_off: u64,
+    /// 位置資料的起點
     pub pos_off: u64,
-    pub bound: Bound,
+    /// 分數上限；只有超過一塊的詞有存
+    pub bound: Option<Bound>,
 }
 
-fn encode_term_info(out: &mut Vec<u8>, e: &EncodedTerm, post_off: u64, pos_off: u64) {
+fn encode_term_record(out: &mut Vec<u8>, e: &EncodedTerm) {
     varint::put(out, e.df as u64);
-    varint::put(out, post_off);
-    varint::put(out, pos_off);
-    for f in 0..NUM_FIELDS {
-        varint::put(out, e.max_tf[f] as u64);
-    }
-    for f in 0..NUM_FIELDS {
-        varint::put(out, e.min_norm[f] as u64);
+    varint::put(out, e.post.len() as u64);
+    if e.df as usize > BLOCK {
+        for f in 0..NUM_FIELDS {
+            varint::put(out, e.max_tf[f] as u64);
+        }
+        for f in 0..NUM_FIELDS {
+            varint::put(out, e.min_norm[f] as u64);
+        }
     }
 }
 
-fn decode_term_info(buf: &[u8], at: usize) -> TermInfo {
+fn decode_term_record(buf: &[u8], at: usize) -> TermInfo {
     let mut p = at;
     let df = varint::get32(buf, &mut p);
-    let post_off = varint::get(buf, &mut p);
-    let pos_off = varint::get(buf, &mut p);
-    let mut bound = Bound::new();
-    for f in 0..NUM_FIELDS {
-        bound.max_tf[f] = varint::get32(buf, &mut p);
-    }
-    for f in 0..NUM_FIELDS {
-        bound.min_norm[f] = varint::get32(buf, &mut p);
-    }
+    let post_len = varint::get(buf, &mut p);
+    let bound = if df as usize > BLOCK {
+        let mut b = Bound::new();
+        for f in 0..NUM_FIELDS {
+            b.max_tf[f] = varint::get32(buf, &mut p);
+        }
+        for f in 0..NUM_FIELDS {
+            b.min_norm[f] = varint::get32(buf, &mut p);
+        }
+        Some(b)
+    } else {
+        None
+    };
     TermInfo {
         df,
-        post_off,
-        pos_off,
+        post_off: p as u64,
+        pos_off: p as u64 + post_len,
         bound,
     }
 }
 
 /// 建一個分段。文件編號就是 `docs` 的順序；`docs` 裡的 id 要不重複。
 pub fn write_segment(dir: &Path, docs: &[Doc], body: BodyMode) -> Result<SegmentMeta> {
-    let mem = MemIndex::build(docs);
+    write_segment_with(dir, docs, body, Grams::default())
+}
+
+pub fn write_segment_with(
+    dir: &Path,
+    docs: &[Doc],
+    body: BodyMode,
+    grams: Grams,
+) -> Result<SegmentMeta> {
+    let mem = MemIndex::build_with(docs, grams);
     write_segment_from(dir, docs, &mem, body)
 }
 
@@ -184,25 +210,23 @@ pub fn write_segment_from(
 
     // 依字典順序寫出
     let mut post = std::io::BufWriter::new(std::fs::File::create(dir.join("postings.bin"))?);
-    let mut pos = std::io::BufWriter::new(std::fs::File::create(dir.join("positions.bin"))?);
-    let mut info = Vec::new();
     let mut fstb = fst::MapBuilder::new(std::io::BufWriter::new(std::fs::File::create(
         dir.join("terms.fst"),
     )?))?;
-    let (mut post_off, mut pos_off) = (0u64, 0u64);
+    let mut off = 0u64;
+    let mut head = Vec::with_capacity(64);
     for (&t, e) in order.iter().zip(&encoded) {
-        fstb.insert(mem.terms[t as usize].as_bytes(), info.len() as u64)?;
-        encode_term_info(&mut info, e, post_off, pos_off);
+        fstb.insert(mem.terms[t as usize].as_bytes(), off)?;
+        head.clear();
+        encode_term_record(&mut head, e);
+        post.write_all(&head)?;
         post.write_all(&e.post)?;
-        pos.write_all(&e.pos)?;
-        post_off += e.post.len() as u64;
-        pos_off += e.pos.len() as u64;
+        post.write_all(&e.pos)?;
+        off += (head.len() + e.post.len() + e.pos.len()) as u64;
     }
     fstb.finish()?;
     post.flush()?;
-    pos.flush()?;
     drop(encoded);
-    std::fs::write(dir.join("terms.bin"), &info)?;
 
     // 欄位長度
     let mut nb = Vec::with_capacity(4 + 12 * docs.len());
@@ -264,6 +288,7 @@ pub fn write_segment_from(
         num_terms: mem.terms.len() as u64,
         body,
         total_len: mem.stats.total_len,
+        grams: mem.grams,
     };
     std::fs::write(dir.join("meta.json"), serde_json::to_vec_pretty(&meta)?)?;
     Ok(meta)
@@ -274,9 +299,7 @@ pub struct Segment {
     pub dir: PathBuf,
     pub meta: SegmentMeta,
     terms: fst::Map<Bytes>,
-    term_info: Bytes,
     post: Bytes,
-    pos: Bytes,
     norms: Bytes,
     ids: fst::Map<Bytes>,
     head: Store,
@@ -305,9 +328,7 @@ impl Segment {
         Ok(Segment {
             dir: dir.to_path_buf(),
             terms: fst::Map::new(Bytes::open(&dir.join("terms.fst"))?)?,
-            term_info: Bytes::open(&dir.join("terms.bin"))?,
             post: Bytes::open(&dir.join("postings.bin"))?,
-            pos: Bytes::open(&dir.join("positions.bin"))?,
             norms,
             ids: fst::Map::new(Bytes::open(&dir.join("ids.fst"))?)?,
             head: Store::open(dir, "head")?,
@@ -323,13 +344,13 @@ impl Segment {
     pub fn term(&self, term: &str) -> Option<TermInfo> {
         self.terms
             .get(term)
-            .map(|off| decode_term_info(&self.term_info, off as usize))
+            .map(|off| decode_term_record(&self.post, off as usize))
     }
 
     pub fn cursor(&self, ti: &TermInfo) -> Cursor<'_> {
         let mut c = Cursor::new(
             &self.post[ti.post_off as usize..],
-            &self.pos[ti.pos_off as usize..],
+            &self.post[ti.pos_off as usize..],
             ti.df,
         );
         c.start();
@@ -342,7 +363,7 @@ impl Segment {
     }
 
     pub fn term_info_at(&self, off: u64) -> TermInfo {
-        decode_term_info(&self.term_info, off as usize)
+        decode_term_record(&self.post, off as usize)
     }
 
     #[inline]
@@ -467,6 +488,33 @@ impl IndexRead for Segment {
             }
         }
     }
+    fn grams(&self) -> Grams {
+        self.meta.grams
+    }
+    fn prefix_terms(&self, prefix: &str, out: &mut Vec<String>) {
+        use fst::{IntoStreamer, Streamer, automaton::Automaton};
+        out.clear();
+        let aut = fst::automaton::Str::new(prefix).starts_with();
+        let mut st = self.terms.search(aut).into_stream();
+        while let Some((k, _)) = st.next() {
+            if let Ok(t) = std::str::from_utf8(k) {
+                out.push(t.to_string());
+            }
+        }
+    }
+    fn for_each_prefix_posting(&self, prefix: &str, f: &mut dyn FnMut(u32, &Tf)) {
+        use fst::{IntoStreamer, Streamer, automaton::Automaton};
+        let aut = fst::automaton::Str::new(prefix).starts_with();
+        let mut st = self.terms.search(aut).into_stream();
+        while let Some((_, off)) = st.next() {
+            let ti = decode_term_record(&self.post, off as usize);
+            let mut c = self.cursor(&ti);
+            while c.doc() != u32::MAX {
+                f(c.doc(), c.tf());
+                c.advance();
+            }
+        }
+    }
     fn for_each_posting(&self, term: &str, f: &mut dyn FnMut(u32, &Tf)) {
         if let Some(ti) = self.term(term) {
             let mut c = self.cursor(&ti);
@@ -481,8 +529,7 @@ impl IndexRead for Segment {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::search::{MatchMode, search_terms};
-    use crate::tokenize::tokenize_query;
+    use crate::search::{MatchMode, Query, search_query};
 
     fn docs() -> Vec<Doc> {
         (0..500)
@@ -520,9 +567,9 @@ mod tests {
             "filler number2",
             "nothing",
         ] {
-            let t = tokenize_query(q);
-            let a = search_terms(&seg, &t, MatchMode::Auto, 0, 20);
-            let b = search_terms(&mem, &t, MatchMode::Auto, 0, 20);
+            let t = Query::parse(q, Grams::default());
+            let a = search_query(&seg, &t, MatchMode::Auto, 0, 20);
+            let b = search_query(&mem, &t, MatchMode::Auto, 0, 20);
             assert_eq!(a.total, b.total, "{q}");
             assert_eq!(a.hits, b.hits, "{q}");
         }
@@ -546,8 +593,8 @@ mod tests {
                 _ => assert_eq!(b, ""),
             }
             // 索引照樣用全文建
-            let t = tokenize_query("filler");
-            assert!(search_terms(&seg, &t, MatchMode::Auto, 0, 10).total > 0);
+            let t = Query::parse("filler", Grams::default());
+            assert!(search_query(&seg, &t, MatchMode::Auto, 0, 10).total > 0);
         }
     }
 }

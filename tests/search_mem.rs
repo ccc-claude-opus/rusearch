@@ -1,13 +1,12 @@
 use rusearch::build::MemIndex;
 use rusearch::doc::read_jsonl;
-use rusearch::search::{MatchMode, search_terms};
-use rusearch::tokenize::tokenize_query;
+use rusearch::search::{MatchMode, Query, search_query};
 use std::path::Path;
 
 fn ids(q: &str, mode: MatchMode) -> (Vec<String>, bool) {
     let docs = read_jsonl(Path::new("data/sample.jsonl")).unwrap();
     let idx = MemIndex::build(&docs);
-    let out = search_terms(&idx, &tokenize_query(q), mode, 0, 10);
+    let out = search_query(&idx, &Query::parse(q, idx.grams), mode, 0, 10);
     (
         out.hits
             .iter()

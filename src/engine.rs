@@ -3,7 +3,8 @@
 use crate::doc::Doc;
 use crate::index::Index;
 use crate::render::{HitView, ResultsView};
-use crate::search::{Hit, MatchMode, Query, search_query};
+use crate::search::{Hit, IndexRead, MatchMode, Query, search_query};
+use crate::tokenize::QPiece;
 use crate::segment::BodyMode;
 use crate::snippet::{SNIPPET_CHARS, prefix_chars, snippet};
 use anyhow::Result;
@@ -27,7 +28,7 @@ impl Default for QueryOptions {
 }
 
 /// 摘要：有內文用內文；沒存內文時用 `meta.description`。
-pub fn make_snippet(d: &Doc, terms: &[String]) -> String {
+pub fn make_snippet(d: &Doc, terms: &[QPiece]) -> String {
     if !d.body.is_empty() {
         return snippet(&d.body, terms, SNIPPET_CHARS);
     }
@@ -47,9 +48,9 @@ pub fn make_snippet(d: &Doc, terms: &[String]) -> String {
 /// 在索引上跑一個查詢，回傳要顯示的結果。
 pub fn run_query(idx: &Index, query: &str, opts: &QueryOptions) -> Result<ResultsView> {
     let t0 = Instant::now();
-    let q = Query::parse(query);
+    let q = Query::parse(query, idx.grams());
     let out = search_query(idx, &q, opts.mode, opts.offset, opts.n);
-    let hits = views(idx, &out.hits, &q.terms)?;
+    let hits = views(idx, &out.hits, &q.pieces)?;
     Ok(ResultsView {
         query: query.to_string(),
         total: out.total,
@@ -62,7 +63,7 @@ pub fn run_query(idx: &Index, query: &str, opts: &QueryOptions) -> Result<Result
 }
 
 /// 讀出命中的文件並做摘要。
-pub fn views(idx: &Index, hits: &[Hit], terms: &[String]) -> Result<Vec<HitView>> {
+pub fn views(idx: &Index, hits: &[Hit], terms: &[QPiece]) -> Result<Vec<HitView>> {
     let ids: Vec<u32> = hits.iter().map(|h| h.doc).collect();
     let with_body = idx.body_mode() != BodyMode::None;
     let docs = idx.docs(&ids, with_body)?;

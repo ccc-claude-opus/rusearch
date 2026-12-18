@@ -5,6 +5,7 @@ use rusearch::doc::Doc;
 use rusearch::index::Index;
 use rusearch::search::{IndexRead, MatchMode, Query, search_query};
 use rusearch::segment::BodyMode;
+use rusearch::tokenize::Grams;
 
 fn docs() -> Vec<Doc> {
     vec![
@@ -18,7 +19,7 @@ fn docs() -> Vec<Doc> {
 }
 
 fn ids<I: IndexRead>(idx: &I, ds: &[Doc], q: &str) -> Vec<String> {
-    let mut v: Vec<String> = search_query(idx, &Query::parse(q), MatchMode::And, 0, 100)
+    let mut v: Vec<String> = search_query(idx, &Query::parse(q, idx.grams()), MatchMode::And, 0, 100)
         .hits
         .iter()
         .map(|h| ds[h.doc as usize].id.clone())
@@ -48,15 +49,20 @@ fn check<I: IndexRead>(idx: &I, ds: &[Doc]) {
 #[test]
 fn memory_index() {
     let ds = docs();
-    check(&MemIndex::build(&ds), &ds);
+    for g in Grams::ALL {
+        check(&MemIndex::build_with(&ds, g), &ds);
+    }
 }
 
 #[test]
 fn disk_index() {
     let ds = docs();
-    let dir = tempfile::tempdir().unwrap();
-    let idx = Index::create(dir.path(), &ds, BodyMode::None).unwrap();
-    check(&idx, &ds);
+    for g in Grams::ALL {
+        let dir = tempfile::tempdir().unwrap();
+        let idx = Index::create_with(dir.path(), &ds, BodyMode::None, g).unwrap();
+        assert_eq!(idx.grams(), g);
+        check(&idx, &ds);
+    }
 }
 
 #[test]
@@ -64,7 +70,7 @@ fn relax_ignores_phrase() {
     let ds = docs();
     let idx = MemIndex::build(&ds);
     // AND 找不到時放寬，但只在 Auto
-    let out = search_query(&idx, &Query::parse("交換數"), MatchMode::Auto, 0, 10);
+    let out = search_query(&idx, &Query::parse("交換數", idx.grams), MatchMode::Auto, 0, 10);
     assert!(out.relaxed);
     assert!(out.total > 0);
 }
