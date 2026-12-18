@@ -1,11 +1,13 @@
 use anyhow::{Result, bail};
 use clap::{Args, Parser, Subcommand};
 use rusearch::build::MemIndex;
-use rusearch::doc::{Doc, read_jsonl};
+use rusearch::doc::read_jsonl;
+use rusearch::engine::{QueryOptions, make_snippet, run_query};
+use rusearch::index::Index;
 use rusearch::render::{self, HitView, ResultsView};
-use rusearch::score::NUM_FIELDS;
-use rusearch::search::{MatchMode, search_terms};
-use rusearch::snippet::{SNIPPET_CHARS, snippet};
+use rusearch::score::{CorpusStats, FIELD_NAMES, NUM_FIELDS};
+use rusearch::search::{IndexRead, MatchMode, Query, search_query};
+use rusearch::segment::BodyMode;
 use rusearch::tokenize::{tokenize, tokenize_query};
 use std::path::PathBuf;
 use std::time::Instant;
@@ -19,12 +21,26 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// 搜尋（直接搜 JSONL 檔）
+    /// 搜尋索引（-i）或直接搜 JSONL 檔
     Search(SearchRaw),
-    /// 文件數、詞數、平均長度
-    Stats {
-        /// 文件 JSONL
+    /// 從文件 JSONL 建索引
+    Index {
+        /// 文件 JSONL（`-` 是標準輸入）
         file: PathBuf,
+        /// 索引目錄
+        #[arg(short = 'o', long = "out")]
+        out: PathBuf,
+        /// 內文存法：full（全文）、summary（開頭 300 字）、none（不存）
+        #[arg(long, default_value = "full")]
+        body: String,
+    },
+    /// 文件數、詞數、大小
+    Stats {
+        /// 索引目錄
+        #[arg(short = 'i', long = "index")]
+        index: Option<PathBuf>,
+        /// 文件 JSONL（沒有 -i 時）
+        file: Option<PathBuf>,
     },
     /// 顯示分詞結果
     Tokenize {
@@ -50,8 +66,7 @@ struct SearchArgs {
     n: usize,
     offset: usize,
     json: bool,
-    and: bool,
-    or: bool,
+    mode: MatchMode,
     /// 沒有 -i 時第一個是文件 JSONL，其餘是查詢
     args: Vec<String>,
 }
@@ -73,6 +88,7 @@ fn parse_search(raw: Vec<String>) -> Result<SearchArgs> {
     };
     let mut it = raw.into_iter();
     let mut rest_is_query = false;
+    let (mut and, mut or) = (false, false);
     while let Some(x) = it.next() {
         if rest_is_query {
             a.args.push(x);
@@ -92,15 +108,18 @@ fn parse_search(raw: Vec<String>) -> Result<SearchArgs> {
             "-n" => a.n = val("-n")?.parse()?,
             "--offset" => a.offset = val("--offset")?.parse()?,
             "--json" => a.json = true,
-            "--and" => a.and = true,
-            "--or" => a.or = true,
+            "--and" => and = true,
+            "--or" => or = true,
             _ if x.starts_with("--") => bail!("不認得的選項 {x}\n{SEARCH_HELP}"),
             _ => a.args.push(x),
         }
     }
-    if a.and && a.or {
-        bail!("--and 和 --or 只能選一個");
-    }
+    a.mode = match (and, or) {
+        (true, true) => bail!("--and 和 --or 只能選一個"),
+        (true, false) => MatchMode::And,
+        (false, true) => MatchMode::Or,
+        _ => MatchMode::Auto,
+    };
     Ok(a)
 }
 
@@ -115,12 +134,8 @@ fn main() {
 fn run(cli: Cli) -> Result<()> {
     match cli.cmd {
         Cmd::Search(a) => cmd_search(parse_search(a.args)?),
-        Cmd::Stats { file } => {
-            let docs = read_jsonl(&file)?;
-            let idx = MemIndex::build(&docs);
-            print_stats(&idx);
-            Ok(())
-        }
+        Cmd::Index { file, out, body } => cmd_index(file, out, BodyMode::parse(&body)?),
+        Cmd::Stats { index, file } => cmd_stats(index, file),
         Cmd::Tokenize { query, text } => {
             let t = text.join(" ");
             let toks = if query {
@@ -134,17 +149,30 @@ fn run(cli: Cli) -> Result<()> {
     }
 }
 
-fn mode(a: &SearchArgs) -> MatchMode {
-    if a.and {
-        MatchMode::And
-    } else if a.or {
-        MatchMode::Or
+fn print_results(r: &ResultsView, json: bool) -> Result<()> {
+    if json {
+        println!("{}", serde_json::to_string(r)?);
     } else {
-        MatchMode::Auto
+        print!("{}", render::text(r));
     }
+    Ok(())
 }
 
 fn cmd_search(a: SearchArgs) -> Result<()> {
+    let opts = QueryOptions {
+        n: a.n,
+        offset: a.offset,
+        mode: a.mode,
+    };
+    if let Some(dir) = &a.index {
+        if a.args.is_empty() {
+            bail!("沒有查詢");
+        }
+        let query = a.args.join(" ");
+        let idx = Index::open(dir)?;
+        let r = run_query(&idx, &query, &opts)?;
+        return print_results(&r, a.json);
+    }
     let Some((file, q)) = a.args.split_first() else {
         bail!("{SEARCH_HELP}")
     };
@@ -155,45 +183,84 @@ fn cmd_search(a: SearchArgs) -> Result<()> {
     let docs = read_jsonl(&PathBuf::from(file))?;
     let t0 = Instant::now();
     let idx = MemIndex::build(&docs);
-    let terms = tokenize_query(&query);
-    let out = search_terms(&idx, &terms, mode(&a), a.offset, a.n);
-    let hits = out
+    let q = Query::parse(&query);
+    let terms = &q.terms;
+    let out = search_query(&idx, &q, opts.mode, opts.offset, opts.n);
+    let hits: Vec<HitView> = out
         .hits
         .iter()
-        .map(|h| view(&docs[h.doc as usize], h.score, &terms))
-        .collect::<Vec<_>>();
+        .map(|h| {
+            let d = &docs[h.doc as usize];
+            HitView::new(d, h.score, make_snippet(d, terms))
+        })
+        .collect();
     let r = ResultsView {
         query,
         total: out.total,
         relaxed: out.relaxed,
-        offset: a.offset,
+        offset: opts.offset,
         count: hits.len(),
         took_ms: t0.elapsed().as_secs_f64() * 1000.0,
         hits,
     };
-    if a.json {
-        println!("{}", serde_json::to_string(&r)?);
-    } else {
-        print!("{}", render::text(&r));
-    }
+    print_results(&r, a.json)
+}
+
+fn cmd_index(file: PathBuf, out: PathBuf, body: BodyMode) -> Result<()> {
+    let t0 = Instant::now();
+    let docs = read_jsonl(&file)?;
+    let t1 = Instant::now();
+    let idx = Index::create(&out, &docs, body)?;
+    let t2 = Instant::now();
+    eprintln!(
+        "{} 份文件，讀檔 {:.2} 秒，建索引 {:.2} 秒，索引 {}",
+        docs.len(),
+        (t1 - t0).as_secs_f64(),
+        (t2 - t1).as_secs_f64(),
+        human_bytes(idx.disk_bytes())
+    );
     Ok(())
 }
 
-fn view(d: &Doc, score: f32, terms: &[String]) -> HitView {
-    HitView::new(d, score, snippet(&d.body, terms, SNIPPET_CHARS))
+fn human_bytes(n: u64) -> String {
+    if n >= 1 << 30 {
+        format!("{:.2} GB", n as f64 / (1u64 << 30) as f64)
+    } else if n >= 1 << 20 {
+        format!("{:.1} MB", n as f64 / (1u64 << 20) as f64)
+    } else if n >= 1 << 10 {
+        format!("{:.1} KB", n as f64 / 1024.0)
+    } else {
+        format!("{n} B")
+    }
 }
 
-fn print_stats(idx: &MemIndex) {
-    let s = idx.stats;
+fn print_corpus(s: &CorpusStats) {
     println!("文件數：{}", s.num_docs);
-    println!("詞數：{}", idx.num_terms());
     let avg = s.avg_len();
     for f in 0..NUM_FIELDS {
         println!(
             "{} 總長 {}，平均 {:.1}",
-            rusearch::score::FIELD_NAMES[f],
-            s.total_len[f],
-            avg[f]
+            FIELD_NAMES[f], s.total_len[f], avg[f]
         );
     }
+}
+
+fn cmd_stats(index: Option<PathBuf>, file: Option<PathBuf>) -> Result<()> {
+    if let Some(dir) = index {
+        let idx = Index::open(&dir)?;
+        print_corpus(&idx.stats());
+        println!("分段數：{}", idx.segments.len());
+        println!("詞數：{:?}", idx.num_terms());
+        println!("內文存法：{}", idx.body_mode().name());
+        println!("索引大小：{}", human_bytes(idx.disk_bytes()));
+        return Ok(());
+    }
+    let Some(file) = file else {
+        bail!("要給 -i 索引目錄或文件 JSONL")
+    };
+    let docs = read_jsonl(&file)?;
+    let idx = MemIndex::build(&docs);
+    print_corpus(&idx.stats);
+    println!("詞數：{}", idx.num_terms());
+    Ok(())
 }

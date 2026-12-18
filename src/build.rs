@@ -240,6 +240,16 @@ impl crate::search::IndexRead for MemIndex {
     fn norms(&self, doc: u32) -> Norms {
         self.norms[doc as usize]
     }
+    fn positions(&self, term: &str, doc: u32, out: &mut Vec<u32>) {
+        out.clear();
+        if let Some(tp) = self.get(term)
+            && let Ok(k) = tp.docs.binary_search(&doc)
+        {
+            let start: u32 = tp.tfs[..k].iter().map(|t| t.iter().sum::<u32>()).sum();
+            let cnt: u32 = tp.tfs[k].iter().sum();
+            out.extend_from_slice(&tp.positions[start as usize..(start + cnt) as usize]);
+        }
+    }
     fn for_each_posting(&self, term: &str, f: &mut dyn FnMut(u32, &Tf)) {
         if let Some(tp) = self.get(term) {
             for (d, tf) in tp.docs.iter().zip(&tp.tfs) {

@@ -241,6 +241,39 @@ pub fn tokenize_query_pos(text: &str) -> Vec<(String, u32)> {
     v
 }
 
+/// 查詢裡三個字以上的中日韓連續字：它的雙字要在文件裡相鄰出現（當片語），
+/// 不然「自然數」會配到「自然」和「然數」分開出現的文件。回傳每段的 (雙字, 相對位置)。
+pub fn query_cjk_runs(text: &str) -> Vec<Vec<(String, u32)>> {
+    let mut runs: Vec<Vec<(String, u32)>> = Vec::new();
+    let mut cur: Vec<(String, u32)> = Vec::new();
+    let mut last_pos: Option<u32> = None;
+    for_each_token(text, Mode::Query, |t, s| {
+        let is_bigram = t.chars().count() == 2 && t.chars().all(is_cjk);
+        if is_bigram && last_pos == Some(s.pos.wrapping_sub(1)) && !cur.is_empty() {
+            cur.push((t.to_string(), s.pos));
+        } else {
+            if cur.len() >= 2 {
+                runs.push(std::mem::take(&mut cur));
+            }
+            cur.clear();
+            if is_bigram {
+                cur.push((t.to_string(), s.pos));
+            }
+        }
+        last_pos = if is_bigram { Some(s.pos) } else { None };
+    });
+    if cur.len() >= 2 {
+        runs.push(cur);
+    }
+    for r in &mut runs {
+        let base = r[0].1;
+        for x in r.iter_mut() {
+            x.1 -= base;
+        }
+    }
+    runs
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -307,6 +340,19 @@ mod tests {
         });
         assert_eq!(v[0], ("lean".to_string(), "Lean"));
         assert_eq!(v[2], ("定理".to_string(), "定理"));
+    }
+
+    #[test]
+    fn cjk_runs() {
+        assert!(query_cjk_runs("自然").is_empty());
+        assert_eq!(
+            query_cjk_runs("自然數"),
+            vec![vec![("自然".to_string(), 0), ("然數".to_string(), 1)]]
+        );
+        let r = query_cjk_runs("lean 搜尋引擎 和 定理證明器");
+        assert_eq!(r.len(), 2);
+        assert_eq!(r[0].len(), 3);
+        assert_eq!(r[1][3], ("明器".to_string(), 3));
     }
 
     #[test]

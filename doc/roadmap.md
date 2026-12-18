@@ -72,7 +72,7 @@
 - CLI：`search <docs.jsonl> 查詢`、`stats`、`tokenize`，`-n`、`--json`。
 - 每個詞都要有；一份都沒有時放寬成有任一個詞就算（`--and` / `--or`）。
 
-### v0.2 磁碟索引
+### v0.2 磁碟索引 ✅
 - 上面列的分段格式：fst 詞典、分塊 postings、positions、norms、zstd 文件庫、`--body full / summary / none`。
 - 建索引用 rayon 平行分詞，每個執行緒建一部分 postings 再合併。
 - CLI：`index docs.jsonl -o idx [--body ...]`、`search -i idx`、`stats -i idx`。

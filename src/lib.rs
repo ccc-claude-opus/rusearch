@@ -2,10 +2,16 @@
 
 pub mod build;
 pub mod doc;
+pub mod engine;
+pub mod index;
+pub mod postings;
 pub mod render;
 pub mod score;
 pub mod search;
+pub mod segment;
 pub mod snippet;
+pub mod store;
 pub mod tokenize;
+pub mod varint;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

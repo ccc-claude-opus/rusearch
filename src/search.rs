@@ -17,6 +17,60 @@ pub trait IndexRead {
     }
     /// 逐一回呼一個詞的 postings（含已刪除文件，呼叫端自己過濾）。
     fn for_each_posting(&self, term: &str, f: &mut dyn FnMut(u32, &Tf));
+    /// 一個詞在一份文件裡的位置（遞增）。
+    fn positions(&self, term: &str, doc: u32, out: &mut Vec<u32>);
+
+    /// 文件裡有沒有這個片語：每個 (詞, 相對位置) 都要出現在「起點 + 相對位置」。
+    fn has_phrase(&self, phrase: &[(String, u32)], doc: u32) -> bool {
+        if phrase.is_empty() {
+            return true;
+        }
+        let mut lists: Vec<Vec<u32>> = Vec::with_capacity(phrase.len());
+        for (t, _) in phrase {
+            let mut v = Vec::new();
+            self.positions(t, doc, &mut v);
+            if v.is_empty() {
+                return false;
+            }
+            lists.push(v);
+        }
+        phrase_in_lists(phrase, &lists)
+    }
+}
+
+/// `lists[i]` 是 `phrase[i]` 的位置；找一個起點讓每個詞都在對的位置。
+pub fn phrase_in_lists(phrase: &[(String, u32)], lists: &[Vec<u32>]) -> bool {
+    let (_, r0) = phrase[0];
+    'outer: for &p in &lists[0] {
+        if p < r0 {
+            continue;
+        }
+        let start = p - r0;
+        for (i, (_, r)) in phrase.iter().enumerate().skip(1) {
+            if lists[i].binary_search(&(start + r)).is_err() {
+                continue 'outer;
+            }
+        }
+        return true;
+    }
+    false
+}
+
+/// 查詢：詞（排名用）加上必須成立的片語。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Query {
+    pub terms: Vec<String>,
+    pub phrases: Vec<Vec<(String, u32)>>,
+}
+
+impl Query {
+    /// 一般文字查詢：分詞，三個字以上的中文連續字當片語。
+    pub fn parse(text: &str) -> Query {
+        Query {
+            terms: crate::tokenize::tokenize_query(text),
+            phrases: crate::tokenize::query_cjk_runs(text),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -115,7 +169,52 @@ pub fn top_k(mut cands: Vec<Hit>, offset: usize, n: usize) -> Vec<Hit> {
     cands.into_iter().skip(offset).take(n).collect()
 }
 
-/// 用一串詞搜尋。
+/// 搜尋一個查詢。AND 時片語也要成立；放寬成 OR 時不看片語。
+pub fn search_query<I: IndexRead + ?Sized>(
+    idx: &I,
+    q: &Query,
+    mode: MatchMode,
+    offset: usize,
+    n: usize,
+) -> SearchOutput {
+    let th = collect_terms(idx, &q.terms);
+    if th.is_empty() {
+        return SearchOutput::default();
+    }
+    let acc = accumulate(idx, &th);
+    let need = th.len() as u16;
+    let gather = |need: u16, phrases: bool| -> Vec<Hit> {
+        acc.count
+            .iter()
+            .enumerate()
+            .filter(|&(_, &c)| c >= need)
+            .filter(|&(d, _)| !phrases || q.phrases.iter().all(|ph| idx.has_phrase(ph, d as u32)))
+            .map(|(d, _)| Hit {
+                doc: d as u32,
+                score: acc.score[d],
+            })
+            .collect()
+    };
+    let (cands, relaxed) = match mode {
+        MatchMode::Or => (gather(1, false), false),
+        MatchMode::And => (gather(need, true), false),
+        MatchMode::Auto => {
+            let c = gather(need, true);
+            if c.is_empty() && (need > 1 || !q.phrases.is_empty()) {
+                (gather(1, false), true)
+            } else {
+                (c, false)
+            }
+        }
+    };
+    SearchOutput {
+        total: cands.len(),
+        relaxed,
+        hits: top_k(cands, offset, n),
+    }
+}
+
+/// 用一串詞搜尋（沒有片語）。
 pub fn search_terms<I: IndexRead + ?Sized>(
     idx: &I,
     terms: &[String],
