@@ -1,21 +1,26 @@
 # rusearch
 
-用 Rust 寫的通用搜尋引擎，包含爬蟲、索引和搜尋。
+用 Rust 寫的通用搜尋引擎，包含爬蟲、索引和搜尋；網站跑在 [rucloud](https://github.com/ccc-claude-opus/rucloud)。
 
-功能參考 [leansearch](https://github.com/ccc-lean/leansearch)（Lean 4 版），文件格式相同，
-但架構照 Rust 的長處重新設計（mmap、多核心、非同步網路）。
-規劃見 [doc/roadmap.md](doc/roadmap.md)，各版變更見 [CHANGELOG.md](CHANGELOG.md)。
+功能參考 [leansearch](https://github.com/ccc-lean/leansearch)（Lean 4 版），文件格式相同。索引和搜尋用
+[Tantivy](https://github.com/quickwit-oss/tantivy)（Rust 的全文檢索函式庫），rusearch 自己做分詞（支援所有 Unicode 文字，
+中日韓文用 n 字詞）、查詢轉換、摘要、爬蟲與 rucloud 網站。
+
+規劃見 [doc/roadmap.md](doc/roadmap.md)，分詞的設計與量測見 [doc/tokenize.md](doc/tokenize.md)，各版變更見 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 建置
 
 ```sh
 cargo build --release      # 建出 target/release/rusearch
 cargo test
+# wasm（給 rucloud 網站）
+rustup target add wasm32-unknown-unknown
+cargo build --profile wasm -p rusearch-wasm --target wasm32-unknown-unknown
 ```
 
 ## 使用
 
-文件格式是 JSONL，一行一份文件：
+文件格式是 JSONL，一行一份文件，只有 `id` 必填：
 
 ```json
 {"id": "github:leanprover/lean4", "url": "https://github.com/leanprover/lean4", "title": "lean4", "body": "…", "tags": ["lean4"], "meta": {"stars": 1}}
@@ -28,47 +33,51 @@ rusearch index data/sample.jsonl -o idx
 rusearch search -i idx lean proof search
 rusearch search -i idx -n 3 --json 搜尋引擎
 rusearch stats -i idx
+rusearch get -i idx github:leanprover-community/aesop
 ```
 
-建索引時可以選內文存多少（搜尋結果都一樣，因為索引一律用全文建；差別在摘要和空間）：
-
-```sh
-rusearch index docs.jsonl -o idx --body full      # 保留全文（預設），摘要會標出命中處
-rusearch index docs.jsonl -o idx --body summary   # 只留內文開頭 300 字當摘要
-rusearch index docs.jsonl -o idx --body none      # 不留內文，摘要改用 meta.description
-```
-
-也可以不建索引，直接搜 JSONL（小資料用）：
+小資料也可以不建索引，直接搜 JSONL：
 
 ```sh
 rusearch search data/sample.jsonl lean proof search
-rusearch search data/sample.jsonl -n 3 搜尋引擎
-rusearch search data/sample.jsonl --json crawler robots
-rusearch stats data/sample.jsonl
-rusearch tokenize "Nat.add_comm 證明自然數"
 ```
 
-每個詞都要有；一份都沒有時改成有任一個詞就算（`--and` 不放寬、`--or` 一律任一個）。
+- 每個詞都要有；一份都沒有時改成有任一個詞就算（`--and` 不放寬、`--or` 一律任一個）。
+- 排名是 BM25（標題 3、標籤 2、內文 1 加權），摘要裡命中的詞用 `【】` 標出。
+- 中文、日文、韓文、泰文等不用空白分詞的文字：一字、二字、三字以上都找得到，三字以上要整段相連出現才算
+  （「自然數」不會配到「自然」和「然數」分開的文件）。
+- 內文存多少：`--body full`（預設）、`summary`（開頭 300 字）、`none`（不存，摘要改用 `meta.description`）。
+  內文一律全部索引，差別只在摘要和空間。
+- n 字切法：`--grams biend`（預設）、`unibi`、`uni`、`unibitri`，見 [doc/tokenize.md](doc/tokenize.md)。
 
-中文沒有空白，建索引時切成單字加雙字。查詢時一字用單字、二字用雙字；三字以上的連續中文
-（例如「自然數」「搜尋引擎」）要整段相連出現才算，不會配到字分開出現的文件。
-排名是 BM25F（標題 3、標籤 2、內文 1），摘要裡命中的詞用 `【】` 標出。
+```sh
+rusearch tokenize "東京ﾀﾜｰに行く Ｌｅａｎ４"     # 東京 | 京タ | タワ | ワー | ーに | に行 | 行く | く | lean4
+rusearch tokenize --query "搜尋引擎 數"          # "搜尋@0 引擎@2" | 數*
+```
+
+### 給 rucloud 網站用
+
+```sh
+rusearch pack -i idx -o search.pack    # 把索引打包成一個檔案，Worker 載入它來搜尋
+node scripts/wasm-smoke.mjs target/wasm32-unknown-unknown/wasm/rusearch_wasm.wasm search.pack 搜尋 lean
+```
 
 ## 程式結構
 
-| 檔案 | 內容 |
+| 位置 | 內容 |
 |---|---|
-| `src/tokenize.rs` | 分詞：直接掃 UTF-8；英數字轉小寫切詞，中日韓文字切單字加雙字 |
-| `src/doc.rs` | 文件格式與 JSONL 讀取（平行解析） |
-| `src/build.rs` | 平行建倒排索引（詞頻與位置） |
-| `src/varint.rs` | varint 與定長整數 |
-| `src/postings.rs` | postings 編碼：128 份一塊的 SIMD 位元壓縮、跳躍表、位置 |
-| `src/store.rs` | zstd 分塊壓縮的文件庫、mmap |
-| `src/segment.rs` | 分段的寫入與讀取（fst 詞典、postings、欄位長度、文件庫） |
-| `src/index.rs` | 索引目錄（`index.json` 與多個分段） |
-| `src/engine.rs` | 查詢、讀文件、做摘要（命令列與伺服器共用） |
-| `src/score.rs` | BM25F |
-| `src/search.rs` | 搜尋、前 k 名 |
-| `src/snippet.rs` | 摘要與命中標示 |
-| `src/render.rs` | 結果輸出（文字、JSON） |
-| `src/main.rs` | 命令列工具 |
+| `crates/core/src/tokenize.rs` | Unicode 分詞：NFKC、大小寫折疊、不分詞文字的 n 字詞 |
+| `crates/core/src/analyzer.rs` | 把分詞器接到 Tantivy |
+| `crates/core/src/schema.rs` | 欄位、索引設定（n 字切法、內文存法） |
+| `crates/core/src/query.rs` | 查詢 → Tantivy 查詢（一字前綴、多字片語、三欄加權） |
+| `crates/core/src/engine.rs` | 開索引、搜尋、取文件、統計 |
+| `crates/core/src/writer.rs` | 建索引、同 id 取代、刪除、合併分段 |
+| `crates/core/src/pack.rs` | 索引包（給 wasm） |
+| `crates/core/src/snippet.rs`、`render.rs`、`doc.rs` | 摘要、輸出、文件 JSONL |
+| `crates/wasm/src/lib.rs` | wasm 介面（`load`、`search`、`doc`、`stats`） |
+| `src/main.rs` | 命令列 |
+| `src/html.rs`、`src/urlx.rs`、`src/util.rs` | HTML 轉文字、URL 正規化、日期等工具（v0.4 起用） |
+
+## 授權
+
+MIT，見 [LICENSE](LICENSE)。

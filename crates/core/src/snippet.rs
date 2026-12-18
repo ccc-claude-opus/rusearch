@@ -84,8 +84,7 @@ pub fn find_hits(text: &str, pieces: &[QPiece]) -> Vec<(usize, usize, usize)> {
                     continue;
                 }
                 for s in 0..=units.len() - q.len() {
-                    if q
-                        .iter()
+                    if q.iter()
                         .enumerate()
                         .all(|(k, u)| &norm[units[s + k].ns..units[s + k].ne] == u)
                     {
@@ -166,12 +165,11 @@ pub fn snippet(body: &str, pieces: &[QPiece], max_chars: usize) -> String {
     marks.sort_unstable();
     let mut merged: Vec<(usize, usize)> = Vec::new();
     for (s, e) in marks {
-        if let Some(last) = merged.last_mut() {
-            if s <= last.1 {
+        if let Some(last) = merged.last_mut()
+            && s <= last.1 {
                 last.1 = last.1.max(e);
                 continue;
             }
-        }
         merged.push((s, e));
     }
 
@@ -218,7 +216,10 @@ mod tests {
 
     #[test]
     fn cjk_runs() {
-        assert_eq!(sn("中文常用雙字切詞", "雙字 字", 160), "中文常用【雙字】切詞");
+        assert_eq!(
+            sn("中文常用雙字切詞", "雙字 字", 160),
+            "中文常用【雙字】切詞"
+        );
         assert_eq!(sn("東京タワーに行く", "ﾀﾜｰ", 160), "東京【タワー】に行く");
     }
 

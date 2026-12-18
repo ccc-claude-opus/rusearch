@@ -53,6 +53,13 @@ fn index_and_search() {
     run(&["index", "data/sample.jsonl", "-o", idx, "--body", "none"]);
     let stats = run(&["stats", "-i", idx]);
     assert!(stats.contains("內文存法：none"));
+    // 打包
+    let pack = dir.path().join("idx.pack");
+    run(&["pack", "-i", idx, "-o", pack.to_str().unwrap()]);
+    assert!(std::fs::metadata(&pack).unwrap().len() > 1000);
+    // 取文件
+    let got = run(&["get", "-i", idx, "github:leanprover-community/aesop"]);
+    assert!(got.contains("\"id\":\"github:leanprover-community/aesop\""));
 }
 
 #[test]

@@ -1,0 +1,18 @@
+[package]
+name = "rusearch-wasm"
+description = "rusearch 的 wasm 版：在 rucloud / Cloudflare Workers 裡載入索引包並搜尋"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+anyhow = "1.0.105"
+getrandom = "0.3"
+rusearch-core = { path = "../core" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+uuid = { version = "1.29.3", features = ["rng-getrandom"] }

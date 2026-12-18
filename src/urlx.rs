@@ -36,7 +36,10 @@ pub fn resolve(base: &str, href: &str) -> Option<String> {
         return None;
     }
     let lower = href.get(..11).unwrap_or(href).to_ascii_lowercase();
-    if ["javascript:", "mailto:", "tel:", "data:", "ftp:", "file:"].iter().any(|p| lower.starts_with(p)) {
+    if ["javascript:", "mailto:", "tel:", "data:", "ftp:", "file:"]
+        .iter()
+        .any(|p| lower.starts_with(p))
+    {
         return None;
     }
     let b = Url::parse(base).ok()?;
@@ -47,7 +50,10 @@ pub fn resolve(base: &str, href: &str) -> Option<String> {
 
 /// 主機（小寫，不含埠）。
 pub fn host(s: &str) -> Option<String> {
-    Url::parse(s).ok()?.host_str().map(|h| h.to_ascii_lowercase())
+    Url::parse(s)
+        .ok()?
+        .host_str()
+        .map(|h| h.to_ascii_lowercase())
 }
 
 /// 主機加埠（有非預設埠時），禮貌延遲以它為單位。
@@ -90,10 +96,22 @@ mod tests {
 
     #[test]
     fn norm() {
-        assert_eq!(normalize("HTTP://Example.ORG:80/a/./b/../c#frag").unwrap(), "http://example.org/a/c");
-        assert_eq!(normalize("https://example.org").unwrap(), "https://example.org/");
-        assert_eq!(normalize("https://example.org:8443/x?").unwrap(), "https://example.org:8443/x");
-        assert_eq!(normalize("https://example.org./x?b=2&a=1").unwrap(), "https://example.org/x?b=2&a=1");
+        assert_eq!(
+            normalize("HTTP://Example.ORG:80/a/./b/../c#frag").unwrap(),
+            "http://example.org/a/c"
+        );
+        assert_eq!(
+            normalize("https://example.org").unwrap(),
+            "https://example.org/"
+        );
+        assert_eq!(
+            normalize("https://example.org:8443/x?").unwrap(),
+            "https://example.org:8443/x"
+        );
+        assert_eq!(
+            normalize("https://example.org./x?b=2&a=1").unwrap(),
+            "https://example.org/x?b=2&a=1"
+        );
         assert!(normalize("ftp://example.org/").is_none());
         assert!(normalize("not a url").is_none());
     }
@@ -101,11 +119,20 @@ mod tests {
     #[test]
     fn rel() {
         let b = "https://example.org/dir/page.html";
-        assert_eq!(resolve(b, "other.html").unwrap(), "https://example.org/dir/other.html");
+        assert_eq!(
+            resolve(b, "other.html").unwrap(),
+            "https://example.org/dir/other.html"
+        );
         assert_eq!(resolve(b, "../up").unwrap(), "https://example.org/up");
         assert_eq!(resolve(b, "/root#x").unwrap(), "https://example.org/root");
-        assert_eq!(resolve(b, "//cdn.example.org/a").unwrap(), "https://cdn.example.org/a");
-        assert_eq!(resolve(b, "?q=1").unwrap(), "https://example.org/dir/page.html?q=1");
+        assert_eq!(
+            resolve(b, "//cdn.example.org/a").unwrap(),
+            "https://cdn.example.org/a"
+        );
+        assert_eq!(
+            resolve(b, "?q=1").unwrap(),
+            "https://example.org/dir/page.html?q=1"
+        );
         assert!(resolve(b, "#top").is_none());
         assert!(resolve(b, "javascript:void(0)").is_none());
         assert!(resolve(b, "MAILTO:a@b").is_none());
@@ -113,9 +140,18 @@ mod tests {
 
     #[test]
     fn hosts() {
-        assert_eq!(host("https://Docs.Example.org:8080/x").unwrap(), "docs.example.org");
-        assert_eq!(host_port("http://127.0.0.1:8080/x").unwrap(), "127.0.0.1:8080");
-        assert_eq!(origin("https://example.org/a/b").unwrap(), "https://example.org");
+        assert_eq!(
+            host("https://Docs.Example.org:8080/x").unwrap(),
+            "docs.example.org"
+        );
+        assert_eq!(
+            host_port("http://127.0.0.1:8080/x").unwrap(),
+            "127.0.0.1:8080"
+        );
+        assert_eq!(
+            origin("https://example.org/a/b").unwrap(),
+            "https://example.org"
+        );
         assert_eq!(path_and_query("https://e.org/a/b?x=1"), "/a/b?x=1");
         assert!(host_matches("docs.github.com", "github.com"));
         assert!(!host_matches("notgithub.com", "github.com"));

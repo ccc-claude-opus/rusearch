@@ -1,0 +1,4 @@
+# Tantivy 會用到 getrandom（產生分段 id）。wasm32-unknown-unknown 沒有系統亂數，
+# rusearch-wasm 自己提供（只讀索引，不需要密碼學等級的亂數）。
+[target.wasm32-unknown-unknown]
+rustflags = ['--cfg', 'getrandom_backend="custom"']

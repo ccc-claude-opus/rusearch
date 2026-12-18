@@ -4,7 +4,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// 現在的 UNIX 秒數。
 pub fn now_secs() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 /// 天數（從 1970-01-01 起）→ (年, 月, 日)。Howard Hinnant 的演算法。
@@ -37,7 +40,12 @@ pub fn iso_time(secs: i64) -> String {
     let days = secs.div_euclid(86400);
     let rem = secs.rem_euclid(86400);
     let (y, m, d) = civil_from_days(days);
-    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
 }
 
 /// 今天的日期 `YYYY-MM-DD`（UTC）。
@@ -87,7 +95,10 @@ mod tests {
         let d = parse_date("2024-02-29").unwrap();
         assert_eq!(format_date(d), "2024-02-29");
         assert_eq!(format_date(d + 1), "2024-03-01");
-        assert_eq!(parse_date("2008-01-01T00:00:00Z").map(format_date).unwrap(), "2008-01-01");
+        assert_eq!(
+            parse_date("2008-01-01T00:00:00Z").map(format_date).unwrap(),
+            "2008-01-01"
+        );
         assert!(parse_date("2024-13-01").is_none());
     }
 }

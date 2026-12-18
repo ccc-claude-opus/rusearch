@@ -1,5 +1,22 @@
 # 變更紀錄
 
+## v0.3 — Unicode 分詞、改用 Tantivy、wasm
+- 分詞器支援整個 Unicode（使用者要求，2026-12-18）：NFKC、大小寫折疊（含 ß、詞尾 ς）、去掉零寬字元與異體字選擇器；
+  中日（漢字、假名、注音）、韓、泰、寮、高棉、緬甸等不用空白分詞的文字切 n 字詞，組合字元跟著前一個字；其他文字切詞。
+  一段不分詞文字之後位置多跳一格，片語不會跨過標點。
+- n 字切法四種（`--grams`），預設 `biend`：雙字詞加每段最後一字，一字查詢用前綴展開。實測一到六字查詢全部找得到，
+  索引比單字＋雙字小 30%。類似 BPE 的詞表一字只找到 33%，不用。量測見 `doc/tokenize.md`。
+- 索引與搜尋改用 Tantivy 0.27（使用者要求：好用又快就直接用）。和 v0.2 自己的引擎比，建索引快約 4 倍、查詢快 2–4 倍，
+  找到的文件相同。v0.2 的分段格式、postings、文件庫拿掉（留在 git 紀錄）。
+- 拆成三個 crate：`rusearch-core`（可以編成 wasm）、`rusearch`（命令列）、`rusearch-wasm`。
+- 欄位：id、url、site、title、tags、tag、body、text（存的內文）、meta；n 字切法與內文存法記在 commit payload。
+- 同 id 以後面的為準；`Writer::open_index` 可以再加、刪文件（命令列在 v0.8）。
+- 命令列：`index`（建完合併成一個分段，`--heap-mb`）、`search`、`stats [--json]`、`get`、`pack`、`tokenize [--query]`。
+- 索引包 `RSPACK01` 與 wasm 介面（`alloc`、`load`、`search`、`doc`、`stats`），wasm 3.5 MB。
+- 量測（4 核心雲端容器，8.2 萬份中文文件、20 MB 文字）：建索引 4.3 秒，索引 54 MB（含全文）；
+  wasm 在 Node 載入 0.12 秒、記憶體 110 MB，查詢多半 0.4–3 ms。
+- 規劃書改寫：網站做成 rucloud 應用（v0.10），v1.0 用 rucloud.cc 的 docker compose 驗收。
+
 ## v0.2 — 磁碟索引
 - 索引目錄：`index.json` 列出分段，每個分段是一個不再改動的目錄，所有檔案用 mmap 讀。
 - 詞典用 fst；postings 128 份一塊，滿塊用 SIMD 位元壓縮（bitpacking），最後一塊用 varint；多塊時有跳躍表，記每塊最後的文件編號、各欄位最大詞頻與最短長度（之後剪枝用）。

@@ -1,123 +1,116 @@
 # rusearch 規劃書
 
 用 Rust 寫的通用搜尋引擎，包含爬蟲、索引和搜尋。功能參考 [leansearch](https://github.com/ccc-lean/leansearch)（Lean 4 版），
-但架構不照抄，而是從頭照 Rust 的長處設計：零複製讀檔、多核心、非同步網路、緊湊的二進位格式。
+架構不照抄，照 Rust 的長處設計。網站跑在 [rucloud](https://github.com/ccc-claude-opus/rucloud)（自架、和 Cloudflare Workers 相容的平台），
+最後在 search.rucloud.cc 這類網址提供搜尋頁和 API。
 
 這份規劃隨時可以改。每一版是一個小版本號，做完就附測試、寫 CHANGELOG、commit 並推上 main。
 
-## 設計原則
+## 使用者的要求（依時間）
 
-- **效能優先**：索引檔用 mmap 直接讀，不先載入記憶體；建索引用全部核心；網路用非同步 I/O 同時抓很多主機。
-- **可以用套件，不完全合用就自己寫**。目前選的套件：
-
-  | 用途 | 套件 | 為什麼 |
-  |---|---|---|
-  | 詞典 | `fst` | 有限狀態轉換器，詞典壓得很小、可直接 mmap、支援前綴與範圍掃描 |
-  | 讀索引 | `memmap2` | 索引檔 mmap，作業系統負責快取，開索引幾乎不花時間 |
-  | 平行 | `rayon` | 分詞與建 postings 分給所有核心 |
-  | 文件庫壓縮 | `zstd` | 文件塊壓縮率高、解壓快，空間預算（約 1 GB）內放得下全文 |
-  | 雜湊 | `rustc-hash` | 建索引時的雜湊表比預設的 SipHash 快 |
-  | JSON | `serde` / `serde_json` | 文件 JSONL、設定檔、API |
-  | 網路 | `tokio` + `reqwest`（rustls） | 爬蟲和 GitHub 轉接器同時抓多個主機 |
-  | HTTP 伺服器 | `axum` | 多執行緒、非同步的搜尋 API |
-  | 熱換索引 | `arc-swap` | 索引更新時無鎖換新，查詢不中斷 |
-  | URL | `url` | WHATWG 標準的 URL 解析 |
-  | 命令列 | `clap` | 子指令與參數 |
-
-  自己寫的部分：分詞（直接掃 UTF-8）、BM25F 排名與 top-k、postings 編碼、HTML 轉文字（掃位元組，不建 DOM）、
-  robots.txt、網址樣式比對、查詢語法、過濾條件、文件庫格式。
-
-- **文件格式**和 leansearch 相同（JSONL，一行一份文件：`id`、`url`、`title`、`body`、`tags`、`meta`），
-  兩邊的爬蟲輸出、設定檔、匯出格式都可以互通。
-- **測試不依賴網路**：爬蟲、GitHub 轉接器都用測試裡啟動的本機假伺服器測。
+1. 參考 leansearch 的 README，用 Rust 寫 rusearch。
+2. 架構不用相同，要發揮 Rust 的效能。可以用套件，不完全合用就自己寫。
+3. 中文一字、二字、三字都要找得到；中文不分詞，用 n 字詞建索引，n 要仔細選，找得到、索引又小、又快。
+4. Unicode 裡的文字都要支援，包含中日韓。
+5. 網站部分要寫成 Cloudflare 的應用模式，能在 rucloud 上跑。
+6. Tantivy 好用又快就直接用，不重新打造。
+7. 最後要有一個 rucloud 能跑的 search.rucloud.cc 網站；驗收方式是在自己的機器上用
+   [rucloud.cc](https://github.com/ccc-site/rucloud.cc) 的 docker compose 把 rucloud＋rusearch 跑起來，測到搜尋正常。
+8. 不發到 crates.io，名稱維持 rusearch；之後發到 rupm.rucloud.cc。
 
 ## 架構
 
 ```
-來源 ──> 文件 JSONL ──> 索引器（rayon 平行）──> 分段索引（mmap）──> 搜尋（CLI / HTTP API）
- │
- ├─ 網頁爬蟲（tokio，每主機一條禮貌佇列、robots.txt、條件、續爬）
- ├─ GitHub 轉接器（搜尋 API、切日期、README、Lean 版本）
- └─ 重新檢查（ETag / Last-Modified）
+                 本機（原生，多核心）                                     rucloud / Cloudflare Workers
+來源 ─> 文件 JSONL ─> rusearch index ─> 索引目錄 ─> rusearch pack ─> 索引包 ─> Worker（JS）＋ rusearch-wasm ─> 搜尋頁、API
+ ├─ 網頁爬蟲（tokio）
+ ├─ GitHub 轉接器
+ └─ 重新檢查
 ```
 
-### 分段的檔案（和 leansearch 不同的地方）
+三個 crate（一個 workspace）：
 
-| 檔案 | 內容 |
-|---|---|
-| `terms.fst` | 詞 → 詞編號（fst，mmap） |
-| `terms.bin` | 每個詞固定長度的一筆：df、postings 位置、positions 位置、這個詞能拿到的最高分 |
-| `postings.bin` | 每個詞的文件編號差值與三個欄位的次數，128 筆一塊，塊頭記最後一個編號與塊內最高分，可以跳塊 |
-| `positions.bin` | 詞在文件裡的位置（差值編碼），片語和詞距直接用，不必重新讀內文分詞 |
-| `norms.bin` | 每份文件三個欄位的長度（固定寬度，mmap 直接索引） |
-| `ids.fst` | 文件 id → 文件編號，刪除和 `/doc?id=` 用 |
-| `store/head.*` | 文件的 id、url、title、tags、meta，zstd 壓縮的塊 |
-| `store/body.*` | 內文，另外存，看 `--body full / summary / none` |
-| `fast/` | `meta` 的欄位存成「欄」：數字欄（f64）和字串欄，`stars:>=100`、`--boost stars` 不必解壓文件 |
-| `meta.json` | 格式版本、文件數、詞數、內文存法、各欄位總長度；最後寫，有它才算完整 |
+| crate | 內容 | 目標 |
+|---|---|---|
+| `rusearch-core`（`crates/core`） | Unicode 分詞、Tantivy 的 schema 與分詞器、查詢、搜尋、摘要、索引包 | 原生與 wasm |
+| `rusearch`（根目錄） | 命令列：建索引、搜尋、抓網頁、爬蟲、過濾、GitHub 轉接器 | 原生 |
+| `rusearch-wasm`（`crates/wasm`） | 給 Worker 呼叫的幾個 `extern "C"` 函式（不用 wasm-bindgen） | wasm32 |
 
-搜尋時：
-1. 查詢詞在 fst 裡找到詞編號，讀 `terms.bin` 拿 postings 位置。
-2. 用 BM25F（標題 3、標籤 2、內文 1）累加分數。詞多時用 MaxScore 跳過不可能進前 k 名的文件。
-3. 片語、詞距用 `positions.bin` 判斷，條件（`stars:>=100`）用 `fast/` 的欄，都不讀內文。
-4. 只有前 n 名才解壓文件塊做摘要。
+網站在 `apps/search/`：標準 wrangler 專案（`wrangler.jsonc`、`src/worker.js`、`public/`），`rucloud dev` / `rucloud deploy` 可以直接跑，
+也可以 `wrangler deploy` 到 Cloudflare。
+
+### 為什麼用 Tantivy
+
+[Tantivy](https://github.com/quickwit-oss/tantivy) 是 Rust 的全文檢索函式庫（類似 Java 的 Lucene）。
+v0.2 自己寫的引擎和它用同一個分詞器比較（8.2 萬份中文文件、2,050 萬字）：
+
+| | rusearch v0.2 | Tantivy 0.27 |
+|---|---|---|
+| 建索引 | 6.2 秒 | 1.5 秒 |
+| 倒排索引大小 | 38.5 MB | 43.2 MB |
+| 查詢（二到六字，平均） | 0.06–0.08 ms | 0.014–0.026 ms |
+| 找到的文件 | 相同 | 相同 |
+
+英文資料也是 Tantivy 快約兩倍。所以 v0.3 起索引和搜尋交給 Tantivy，rusearch 自己做的是：分詞（[doc/tokenize.md](tokenize.md)）、
+查詢的轉換、摘要、爬蟲、過濾、GitHub 轉接器、查詢語法、rucloud 網站。
+
+### 在 rucloud 上怎麼跑
+
+- rucloud 的 Worker 跑在 Node.js，能 `import` `.wasm`（`WebAssembly.Module`）和 `.bin`（`ArrayBuffer`）。
+- Tantivy 不開 mmap、只用 `lz4-compression` 時可以編成 `wasm32-unknown-unknown`（約 3.5 MB）。wasm 沒有 mmap，
+  索引包整個放進記憶體（`RamDirectory`）。8.2 萬份中文文件的索引包 54 MB：載入約 0.12 秒、記憶體約 110 MB，
+  查詢多半 0.4–3 ms，最常見的單字（「月」，2 萬份）約 18 ms。
+- Worker 冷啟動時載入一次索引包，之後每個請求直接查。索引包放在應用資料夾（`import`）或 R2。
+- 建索引、爬蟲都在本機跑（多核心、檔案系統、網路）；更新網站就是重新 `pack` 再部署或上傳到 R2。
 
 ## 版本
 
 ### v0.1 核心：分詞、文件、BM25F ✅
-- 分詞器：直接掃 UTF-8；英數字（含帶重音的字母）轉小寫切詞；中日韓文字切單字加雙字（bigram）。
-- 讀入文件 JSONL（容許 `#` 開頭的註解行和空行），同 id 以後面的為準。
-- 記憶體內倒排索引，BM25F 排名（標題 3、標籤 2、內文 1），前 k 名用堆積選。
-- 摘要：找命中最密的一段內文，命中詞用 `【】` 標出。
-- CLI：`search <docs.jsonl> 查詢`、`stats`、`tokenize`，`-n`、`--json`。
-- 每個詞都要有；一份都沒有時放寬成有任一個詞就算（`--and` / `--or`）。
+自己寫的記憶體內倒排索引與 BM25F；命令列 `search`、`stats`、`tokenize`。
 
 ### v0.2 磁碟索引 ✅
-- 上面列的分段格式：fst 詞典、分塊 postings、positions、norms、zstd 文件庫、`--body full / summary / none`。
-- 建索引用 rayon 平行分詞，每個執行緒建一部分 postings 再合併。
-- CLI：`index docs.jsonl -o idx [--body ...]`、`search -i idx`、`stats -i idx`。
-- 量測索引大小與建索引速度。
+自己寫的分段格式（fst 詞典、分塊 postings、mmap）。v0.3 起由 Tantivy 取代，程式留在 git 紀錄裡。
 
-### v0.3 URL、HTML、抓網頁
-- URL 正規化（小寫主機、去預設埠、去 `#`、解相對路徑、排序不動查詢字串）。
-- HTML 轉文字：掃位元組，略過 script/style，取 title、meta description、`<html lang>`、連結、`rel=nofollow`、robots meta、canonical。
+### v0.3 Unicode 分詞、Tantivy、wasm ✅
+- 分詞器支援整個 Unicode：NFKC、大小寫折疊；中日、韓、泰、寮、高棉、緬甸等不用空白分詞的文字切 n 字詞，其他文字切詞。
+- n 字切法實測四種，預設 `biend`（雙字＋每段最後一字）：一到六字查詢全部找得到、索引最小、查詢快。詳見 [doc/tokenize.md](tokenize.md)。
+- 索引和搜尋改用 Tantivy；拆成 core / 命令列 / wasm 三個 crate。
+- 命令列：`index`、`search`、`stats`、`get`、`pack`、`tokenize`。
+- 索引包（`RSPACK01`）與 wasm 介面，用 Node 實測。
+
+### v0.4 URL、HTML、抓網頁
+- URL 正規化、HTML 轉文字（掃位元組，取 title、description、lang、連結、nofollow、robots meta、canonical、編碼）。
 - 用 reqwest 抓網頁：逾時、大小上限、User-Agent、轉址、Content-Type、gzip。
-- CLI：`fetch 網址 [--links] [--json]`、`extract page.html --base 網址 [--json]`。
+- 命令列：`fetch 網址 [--links] [--json]`、`extract page.html --base 網址 [--json]`。
 
-### v0.4 爬蟲
-- 設定檔欄位同 leansearch（`seeds`、`allowHosts`、`include`、`exclude`、`maxPages`、`maxDepth`、`delayMs`、`respectRobots`、`followNofollow`、`filter`），
-  加上 `concurrency`（同時抓幾個主機）。
-- tokio：每個主機一條佇列、各自遵守延遲和 robots.txt 的 Crawl-delay，不同主機同時抓。
-- 廣度優先、深度與頁數上限、去重；`--state` 中斷後可以接著爬，輸出附加。
-- 用測試裡啟動的本機假網站測。
+### v0.5 爬蟲
+- 設定檔欄位同 leansearch（`seeds`、`allowHosts`、`include`、`exclude`、`maxPages`、`maxDepth`、`delayMs`、`respectRobots`、`followNofollow`、`filter`），加 `concurrency`。
+- tokio：每個主機一條佇列、遵守延遲與 robots.txt（含 Crawl-delay），不同主機同時抓；廣度優先、去重、`--state` 續爬。
+- 用測試裡的本機假網站測。
 
-### v0.5 過濾條件
-- 欄位同 leansearch：`minChars`、`maxChars`、`mustContainAny`、`mustContainAll`、`mustNotContain`、`include`、`exclude`、`languages`、`tagsAny`、`meta`、`metaMin`。
-- 用在爬蟲設定的 `filter`、`filter` 指令、`index --filter`。
+### v0.6 過濾條件
+- `minChars`、`maxChars`、`mustContainAny`、`mustContainAll`、`mustNotContain`、`include`、`exclude`、`languages`、`tagsAny`、`meta`、`metaMin`。
+- 用在爬蟲的 `filter`、`filter` 指令、`index --filter`。
 
-### v0.6 GitHub 轉接器
-- 搜尋 API 列 repo，超過 1000 筆時把建立日期對半切；README 和 `lean-toolchain` 從 raw.githubusercontent.com 同時抓。
-- `GITHUB_TOKEN`、限速時等待重試、`--state` 續抓、`--since`。
-- 輸出和 leansearch 相同的文件（`github:owner/name`，`meta` 有 stars、forks、license、pushedAt、lean、toolchain…）。
-- API 和 raw 的網址可以設定，測試指到本機假伺服器。
+### v0.7 GitHub 轉接器
+- 搜尋 API 列 repo，超過 1000 筆時把建立日期對半切；README、`lean-toolchain` 從 raw.githubusercontent.com 抓。
+- `GITHUB_TOKEN`、限速時等待重試、`--state`、`--since`；輸出同 leansearch（`github:owner/name`、meta 有 stars、license…）。
 
-### v0.7 增量更新
-- `index.json` 列出分段；`--add` 加新分段，同 id 的舊文件作廢（每個分段一個刪除位元圖）。
-- `delete`、`--delete-file`、`compact`（直接合併 postings 和壓縮好的文件塊，不需原始 JSONL）。
-- `refresh`：用 ETag / Last-Modified 條件請求重新檢查爬過的頁面，同時檢查多個主機。
-- 跨分段搜尋時用全部有效文件的統計算分，結果和整個重建一樣。
+### v0.8 增量更新
+- `index --add`（同 id 取代）、`delete`、`compact`（合併分段）。
+- `refresh`：用 ETag / Last-Modified 重新檢查爬過的頁面。
 
-### v0.8 查詢語法與排名
-- `OR`、`+詞`、`-詞`、`"片語"`、`-"片語"`、`title:`、`tag:`、`site:`、`meta` 條件（`stars:>=100`、`lean:4`、`license:apache*`）。
-- 片語（用 positions，看全文，不受 `--body` 影響）、詞距加分、`--boost 欄位=權重`。
-- MaxScore 動態剪枝：只算有機會進前 k 名的文件。
+### v0.9 查詢語法與排名
+- `OR`、`+詞`、`-詞`、`"片語"`、`title:`、`tag:`、`site:`、meta 條件（`stars:>=100`、`license:apache*`）、`--boost 欄位=權重`。
+- meta 改成可查的 JSON 欄（fast field）。
 
-### v0.9 HTTP 搜尋 API
-- `serve`：axum，`/search`、`/doc`、`/export`（`leansearch-export/1` 格式，給 rupm）、`/stats`、`/health`、搜尋頁 `/`。
-- 索引目錄更新後自動換新（arc-swap，不擋正在進行的查詢）。
-- `export` 指令。
+### v0.10 rucloud 網站
+- `apps/search/`：Worker（JS）＋ rusearch-wasm；`/`（搜尋頁）、`/api/search`、`/api/doc`、`/api/stats`、`/api/export`（leansearch-export/1）、`/health`。
+- 索引包放應用資料夾或 R2（`rusearch pack` 產生）。
+- `rucloud dev` 跑整合測試；同一份程式也能 `wrangler deploy`。
 
-### v1.0 穩定版
-- `bench` 指令：開索引、一組查詢的時間（平均、中位數、p95）與記憶體。
-- 用真實資料（GitHub 上的 Lean repo）量測，和 leansearch 的數字對照。
-- 文件：`doc/format.md`（格式固定，之後改格式要加版本號）、`doc/api.md`。
+### v1.0 驗收與發佈準備
+- 用 rucloud.cc 的 docker compose 在本機把 rucloud＋rusearch 跑起來，透過 rucloud 測搜尋頁與 API，記錄步驟與結果（[doc/deploy.md](deploy.md)）。
+- search.rucloud.cc 的部署設定與步驟（只寫文件，不動正式主機）。
+- rupm：網站以 `app` 登記到 rupm.rucloud.cc 的步驟；Rust 函式庫用 `rupm install rust:ccc-claude-opus/rusearch` 從 GitHub 裝。
+- `bench` 指令、`doc/format.md`、`doc/api.md`。

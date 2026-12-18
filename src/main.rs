@@ -1,16 +1,14 @@
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
-use rusearch::build::MemIndex;
-use rusearch::doc::read_jsonl;
-use rusearch::engine::{QueryOptions, make_snippet, run_query};
-use rusearch::index::Index;
-use rusearch::render::{self, HitView, ResultsView};
-use rusearch::score::{CorpusStats, FIELD_NAMES, NUM_FIELDS};
-use rusearch::search::{Clause, IndexRead, MatchMode, Query, search_query};
-use rusearch::segment::BodyMode;
+use rusearch::doc::{for_each_doc, read_jsonl};
+use rusearch::render::{self, ResultsView};
 use rusearch::tokenize::{Grams, tokenize};
-use std::path::PathBuf;
+use rusearch::util::human_bytes;
+use rusearch::writer::DEFAULT_HEAP;
+use rusearch::{BodyMode, Engine, MatchMode, Query, SearchOptions, Writer, dir_bytes};
+use std::path::{Path, PathBuf};
 use std::time::Instant;
+use tantivy_dir::ram;
 
 #[derive(Parser)]
 #[command(name = "rusearch", version, about = "用 Rust 寫的通用搜尋引擎")]
@@ -36,18 +34,35 @@ enum Cmd {
         /// 中日韓泰等不分詞文字的 n 字切法：biend（預設）、unibi、uni、unibitri
         #[arg(long, default_value = "biend")]
         grams: String,
+        /// 建索引的記憶體上限（MB）
+        #[arg(long, default_value_t = DEFAULT_HEAP >> 20)]
+        heap_mb: usize,
     },
     /// 文件數、詞數、大小
     Stats {
         /// 索引目錄
         #[arg(short = 'i', long = "index")]
-        index: Option<PathBuf>,
-        /// 文件 JSONL（沒有 -i 時）
-        file: Option<PathBuf>,
+        index: PathBuf,
+        /// 輸出 JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// 用 id 取一份文件（JSON）
+    Get {
+        #[arg(short = 'i', long = "index")]
+        index: PathBuf,
+        id: String,
+    },
+    /// 把索引打包成一個檔案（給 rucloud 網站）
+    Pack {
+        #[arg(short = 'i', long = "index")]
+        index: PathBuf,
+        #[arg(short = 'o', long = "out")]
+        out: PathBuf,
     },
     /// 顯示分詞結果
     Tokenize {
-        /// 顯示查詢會用的條件和片語
+        /// 顯示查詢會用的條件
         #[arg(long)]
         query: bool,
         /// n 字切法
@@ -145,26 +160,42 @@ fn run(cli: Cli) -> Result<()> {
             out,
             body,
             grams,
-        } => cmd_index(file, out, BodyMode::parse(&body)?, parse_grams(&grams)?),
-        Cmd::Stats { index, file } => cmd_stats(index, file),
+            heap_mb,
+        } => cmd_index(
+            &file,
+            &out,
+            BodyMode::parse(&body)?,
+            parse_grams(&grams)?,
+            heap_mb << 20,
+        ),
+        Cmd::Stats { index, json } => cmd_stats(&index, json),
+        Cmd::Get { index, id } => {
+            let e = Engine::open(&index)?;
+            match e.get(&id)? {
+                Some(d) => println!("{}", d.to_json_line()),
+                None => bail!("沒有 id 為 {id} 的文件"),
+            }
+            Ok(())
+        }
+        Cmd::Pack { index, out } => {
+            let t0 = Instant::now();
+            let b = rusearch::pack::pack_dir(&index)?;
+            std::fs::write(&out, &b).with_context(|| format!("寫不了 {}", out.display()))?;
+            eprintln!(
+                "{}：{}，{:.2} 秒",
+                out.display(),
+                human_bytes(b.len() as u64),
+                t0.elapsed().as_secs_f64()
+            );
+            Ok(())
+        }
         Cmd::Tokenize { query, grams, text } => {
             let t = text.join(" ");
             let g = parse_grams(&grams)?;
             if query {
                 let q = Query::parse(&t, g);
-                let cl: Vec<String> = q
-                    .clauses
-                    .iter()
-                    .map(|c| match c {
-                        Clause::Term(t) => t.clone(),
-                        Clause::Prefix(p) => format!("{p}*"),
-                    })
-                    .collect();
+                let cl: Vec<String> = q.clauses.iter().map(|c| c.show()).collect();
                 println!("{}", cl.join(" | "));
-                for ph in &q.phrases {
-                    let v: Vec<String> = ph.iter().map(|(t, p)| format!("{t}@{p}")).collect();
-                    println!("片語：{}", v.join(" "));
-                }
             } else {
                 println!("{}", tokenize(&t, g).join(" | "));
             }
@@ -183,113 +214,104 @@ fn print_results(r: &ResultsView, json: bool) -> Result<()> {
 }
 
 fn cmd_search(a: SearchArgs) -> Result<()> {
-    let opts = QueryOptions {
+    let opts = SearchOptions {
         n: a.n,
         offset: a.offset,
         mode: a.mode,
     };
-    if let Some(dir) = &a.index {
-        if a.args.is_empty() {
-            bail!("沒有查詢");
-        }
-        let query = a.args.join(" ");
-        let idx = Index::open(dir)?;
-        let r = run_query(&idx, &query, &opts)?;
-        return print_results(&r, a.json);
-    }
-    let Some((file, q)) = a.args.split_first() else {
-        bail!("{SEARCH_HELP}")
+    let (engine, query) = if let Some(dir) = &a.index {
+        (Engine::open(dir)?, a.args.join(" "))
+    } else {
+        let Some((file, q)) = a.args.split_first() else {
+            bail!("{SEARCH_HELP}")
+        };
+        (memory_engine(&read_jsonl(Path::new(file))?)?, q.join(" "))
     };
-    if q.is_empty() {
+    if query.trim().is_empty() {
         bail!("沒有查詢");
     }
-    let query = q.join(" ");
-    let docs = read_jsonl(&PathBuf::from(file))?;
-    let t0 = Instant::now();
-    let idx = MemIndex::build(&docs);
-    let q = Query::parse(&query, idx.grams);
-    let terms = &q.pieces;
-    let out = search_query(&idx, &q, opts.mode, opts.offset, opts.n);
-    let hits: Vec<HitView> = out
-        .hits
-        .iter()
-        .map(|h| {
-            let d = &docs[h.doc as usize];
-            HitView::new(d, h.score, make_snippet(d, terms))
-        })
-        .collect();
-    let r = ResultsView {
-        query,
-        total: out.total,
-        relaxed: out.relaxed,
-        offset: opts.offset,
-        count: hits.len(),
-        took_ms: t0.elapsed().as_secs_f64() * 1000.0,
-        hits,
-    };
+    let r = engine.search(&query, &opts)?;
     print_results(&r, a.json)
 }
 
-fn parse_grams(s: &str) -> Result<Grams> {
-    Grams::parse(s).ok_or_else(|| anyhow::anyhow!("不認得的 n 字切法：{s}（可用 biend、unibi、uni、unibitri）"))
+/// 直接搜 JSONL：在記憶體裡建索引。
+fn memory_engine(docs: &[rusearch::doc::Doc]) -> Result<Engine> {
+    let mut w = Writer::create(ram(), Grams::default(), BodyMode::Full, 64 << 20)?;
+    for d in docs {
+        w.add(d)?;
+    }
+    w.commit()?;
+    Engine::from_index(w.finish()?)
 }
 
-fn cmd_index(file: PathBuf, out: PathBuf, body: BodyMode, grams: Grams) -> Result<()> {
+fn parse_grams(s: &str) -> Result<Grams> {
+    Grams::parse(s).ok_or_else(|| {
+        anyhow::anyhow!("不認得的 n 字切法：{s}（可用 biend、unibi、uni、unibitri）")
+    })
+}
+
+fn cmd_index(file: &Path, out: &Path, body: BodyMode, grams: Grams, heap: usize) -> Result<()> {
+    if out.exists() {
+        let is_index = out.join("meta.json").exists();
+        let empty = std::fs::read_dir(out)?.next().is_none();
+        if !is_index && !empty {
+            bail!(
+                "{} 已經存在，而且不是索引目錄；為了安全不覆蓋",
+                out.display()
+            );
+        }
+        if is_index {
+            std::fs::remove_dir_all(out)?;
+        }
+    }
+    std::fs::create_dir_all(out)?;
     let t0 = Instant::now();
-    let docs = read_jsonl(&file)?;
-    let t1 = Instant::now();
-    let idx = Index::create_with(&out, &docs, body, grams)?;
-    let t2 = Instant::now();
+    let dir = tantivy_dir::mmap(out)?;
+    let mut w = Writer::create(dir, grams, body, heap)?;
+    if file.as_os_str() == "-" {
+        for d in read_jsonl(file)? {
+            w.add(&d)?;
+        }
+    } else {
+        for_each_doc(file, |d| w.add(&d))?;
+    }
+    w.commit()?;
+    w.merge_all()?;
+    let added = w.added;
+    w.finish()?;
     eprintln!(
-        "{} 份文件，讀檔 {:.2} 秒，建索引 {:.2} 秒，索引 {}",
-        docs.len(),
-        (t1 - t0).as_secs_f64(),
-        (t2 - t1).as_secs_f64(),
-        human_bytes(idx.disk_bytes())
+        "{} 份文件，{:.2} 秒，索引 {}",
+        added,
+        t0.elapsed().as_secs_f64(),
+        human_bytes(dir_bytes(out))
     );
     Ok(())
 }
 
-fn human_bytes(n: u64) -> String {
-    if n >= 1 << 30 {
-        format!("{:.2} GB", n as f64 / (1u64 << 30) as f64)
-    } else if n >= 1 << 20 {
-        format!("{:.1} MB", n as f64 / (1u64 << 20) as f64)
-    } else if n >= 1 << 10 {
-        format!("{:.1} KB", n as f64 / 1024.0)
-    } else {
-        format!("{n} B")
-    }
-}
-
-fn print_corpus(s: &CorpusStats) {
-    println!("文件數：{}", s.num_docs);
-    let avg = s.avg_len();
-    for f in 0..NUM_FIELDS {
-        println!(
-            "{} 總長 {}，平均 {:.1}",
-            FIELD_NAMES[f], s.total_len[f], avg[f]
-        );
-    }
-}
-
-fn cmd_stats(index: Option<PathBuf>, file: Option<PathBuf>) -> Result<()> {
-    if let Some(dir) = index {
-        let idx = Index::open(&dir)?;
-        print_corpus(&idx.stats());
-        println!("分段數：{}", idx.segments.len());
-        println!("詞數：{:?}", idx.num_terms());
-        println!("內文存法：{}", idx.body_mode().name());
-        println!("n 字切法：{}", idx.grams().name());
-        println!("索引大小：{}", human_bytes(idx.disk_bytes()));
+fn cmd_stats(index: &Path, json: bool) -> Result<()> {
+    let e = Engine::open(index)?;
+    let s = e.stats()?;
+    if json {
+        println!("{}", serde_json::to_string(&s)?);
         return Ok(());
     }
-    let Some(file) = file else {
-        bail!("要給 -i 索引目錄或文件 JSONL")
-    };
-    let docs = read_jsonl(&file)?;
-    let idx = MemIndex::build(&docs);
-    print_corpus(&idx.stats);
-    println!("詞數：{}", idx.num_terms());
+    println!("文件數：{}", s.docs);
+    println!("分段數：{}", s.segments);
+    println!("詞數：{}", s.terms);
+    println!("內文存法：{}", s.body);
+    println!("n 字切法：{}", s.grams);
+    println!("索引大小：{}", human_bytes(dir_bytes(index)));
     Ok(())
+}
+
+/// 用到的 Tantivy 目錄。
+mod tantivy_dir {
+    pub fn ram() -> rusearch::tantivy::directory::RamDirectory {
+        rusearch::tantivy::directory::RamDirectory::create()
+    }
+    pub fn mmap(
+        p: &std::path::Path,
+    ) -> anyhow::Result<rusearch::tantivy::directory::MmapDirectory> {
+        Ok(rusearch::tantivy::directory::MmapDirectory::open(p)?)
+    }
 }

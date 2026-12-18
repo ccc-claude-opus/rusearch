@@ -23,7 +23,7 @@ use unicode_script::{Script, UnicodeScript};
 /// 超過這個位元組數的詞（多半是雜訊，例如 base64）略過，但位置照樣前進。
 pub const MAX_TOKEN_BYTES: usize = 64;
 
-/// 不用空白分詞的文字怎麼切 n 字詞。存在每個分段的 meta.json，查詢用同一種切法。
+/// 不用空白分詞的文字怎麼切 n 字詞。記在索引的設定裡，查詢用同一種切法。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Grams {
@@ -252,11 +252,7 @@ pub fn for_each_piece<F: FnMut(Piece<'_>)>(text: &str, mut f: F) {
                 if !word.is_empty() && word.len() <= MAX_TOKEN_BYTES {
                     f(Piece::Word {
                         term: &word,
-                        span: Span {
-                            pos,
-                            start,
-                            end: j,
-                        },
+                        span: Span { pos, start, end: j },
                     });
                 }
                 pos += 1;
@@ -398,7 +394,7 @@ pub fn query_cover(m: usize, grams: Grams) -> Vec<(usize, usize)> {
         return Vec::new();
     }
     let mut v: Vec<(usize, usize)> = (0..m / n).map(|k| (k * n, n)).collect();
-    if m % n != 0 {
+    if !m.is_multiple_of(n) {
         v.push((m - n, n));
     }
     v
@@ -463,7 +459,10 @@ mod tests {
         assert_eq!(tokenize("葛\u{E0100}城", Grams::Uni), vec!["葛", "城"]);
         assert_eq!(tokenize("很\u{F35}凉", Grams::Uni), vec!["很", "凉"]);
         assert_eq!(tokenize("か\u{3099}", Grams::Uni), vec!["が"]);
-        assert_eq!(tokenize("한국어 검색", Grams::BiEnd), vec!["한국", "국어", "어", "검색", "색"]);
+        assert_eq!(
+            tokenize("한국어 검색", Grams::BiEnd),
+            vec!["한국", "국어", "어", "검색", "색"]
+        );
         // 泰文：母音記號接在子音後面
         assert_eq!(tokenize("กิน", Grams::Uni), vec!["กิ", "น"]);
         // 不同文字系統不連在一起

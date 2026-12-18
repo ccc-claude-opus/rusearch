@@ -1,28 +1,42 @@
+[workspace]
+members = [".", "crates/core", "crates/wasm"]
+default-members = [".", "crates/core"]
+resolver = "3"
+
+[workspace.package]
+version = "0.3.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/ccc-claude-opus/rusearch"
+
 [package]
 name = "rusearch"
-version = "0.2.0"
-edition = "2024"
+description = "用 Rust 寫的通用搜尋引擎：爬蟲、索引、搜尋，網站跑在 rucloud"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
 anyhow = "1.0.105"
-arc-swap = "1.9.5"
-axum = "0.8.9"
-bitpacking = "0.9.3"
 clap = { version = "4.6.10", features = ["derive"] }
 encoding_rs = "0.8.44"
-fst = "0.4.7"
-memmap2 = "0.9.12"
-rayon = "1.12.0"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "gzip", "http2"] }
-rustc-hash = "2.1.5"
+rusearch-core = { path = "crates/core", features = ["mmap"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 tokio = { version = "1.54.2", features = ["full"] }
-unicode-normalization = "0.1.26"
-unicode-script = "0.5.9"
 url = "2.5.9"
-zstd = "0.14.5"
 
 [dev-dependencies]
-tantivy = "0.27.0"
 tempfile = "3.27.0"
+
+[profile.release]
+lto = "thin"
+
+[profile.wasm]
+inherits = "release"
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"

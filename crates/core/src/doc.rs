@@ -4,10 +4,9 @@
 //! 空行和 `#` 開頭的行略過。同一個 id 出現多次時以後面的為準。
 
 use anyhow::{Context, Result, bail};
-use rayon::prelude::*;
-use rustc_hash::FxHashMap;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
+use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::path::Path;
 
@@ -69,11 +68,11 @@ pub fn parse_line(line: &str) -> Result<Option<Doc>> {
     Ok(Some(d))
 }
 
-/// 平行解析一大段 JSONL 文字。保留原本順序，同 id 以後面的為準。
+/// 解析一大段 JSONL 文字。保留原本順序，同 id 以後面的為準。
 pub fn parse_jsonl(text: &str) -> Result<Vec<Doc>> {
     let lines: Vec<&str> = text.lines().collect();
     let parsed: Vec<Result<Option<Doc>>> = lines
-        .par_iter()
+        .iter()
         .enumerate()
         .map(|(i, l)| parse_line(l).with_context(|| format!("第 {} 行", i + 1)))
         .collect();
@@ -88,7 +87,7 @@ pub fn parse_jsonl(text: &str) -> Result<Vec<Doc>> {
 
 /// 同 id 只留最後一份，位置用最後一份出現的位置。
 pub fn dedup_last(docs: Vec<Doc>) -> Vec<Doc> {
-    let mut last: FxHashMap<&str, usize> = FxHashMap::default();
+    let mut last: HashMap<&str, usize> = HashMap::new();
     for (i, d) in docs.iter().enumerate() {
         last.insert(d.id.as_str(), i);
     }

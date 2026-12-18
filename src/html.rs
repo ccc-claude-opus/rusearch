@@ -25,12 +25,46 @@ pub struct Page {
 }
 
 /// 不顯示內容的元素。
-const SKIP: &[&str] = &["script", "style", "noscript", "template", "svg", "math", "iframe", "object", "canvas"];
+const SKIP: &[&str] = &[
+    "script", "style", "noscript", "template", "svg", "math", "iframe", "object", "canvas",
+];
 /// 前後要換行的元素。
 const BLOCK: &[&str] = &[
-    "p", "div", "br", "li", "ul", "ol", "tr", "td", "th", "table", "h1", "h2", "h3", "h4", "h5", "h6", "section",
-    "article", "header", "footer", "nav", "aside", "main", "pre", "blockquote", "dd", "dt", "dl", "hr", "form",
-    "figure", "figcaption", "summary", "details", "title",
+    "p",
+    "div",
+    "br",
+    "li",
+    "ul",
+    "ol",
+    "tr",
+    "td",
+    "th",
+    "table",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "section",
+    "article",
+    "header",
+    "footer",
+    "nav",
+    "aside",
+    "main",
+    "pre",
+    "blockquote",
+    "dd",
+    "dt",
+    "dl",
+    "hr",
+    "form",
+    "figure",
+    "figcaption",
+    "summary",
+    "details",
+    "title",
 ];
 
 struct Tag<'a> {
@@ -42,7 +76,10 @@ struct Tag<'a> {
 
 impl Tag<'_> {
     fn attr(&self, k: &str) -> Option<&str> {
-        self.attrs.iter().find(|(a, _)| a == k).map(|(_, v)| v.as_str())
+        self.attrs
+            .iter()
+            .find(|(a, _)| a == k)
+            .map(|(_, v)| v.as_str())
     }
 }
 
@@ -68,13 +105,34 @@ fn parse_tag(s: &str, start: usize) -> Option<(Tag<'_>, usize)> {
             i += 1;
         }
         if i >= b.len() {
-            return Some((Tag { name, closing, attrs, _raw: &s[start..] }, b.len()));
+            return Some((
+                Tag {
+                    name,
+                    closing,
+                    attrs,
+                    _raw: &s[start..],
+                },
+                b.len(),
+            ));
         }
         if b[i] == b'>' {
-            return Some((Tag { name, closing, attrs, _raw: &s[start..=i] }, i + 1));
+            return Some((
+                Tag {
+                    name,
+                    closing,
+                    attrs,
+                    _raw: &s[start..=i],
+                },
+                i + 1,
+            ));
         }
         let ks = i;
-        while i < b.len() && !b[i].is_ascii_whitespace() && b[i] != b'=' && b[i] != b'>' && b[i] != b'/' {
+        while i < b.len()
+            && !b[i].is_ascii_whitespace()
+            && b[i] != b'='
+            && b[i] != b'>'
+            && b[i] != b'/'
+        {
             i += 1;
         }
         let key = s[ks..i].to_ascii_lowercase();
@@ -138,7 +196,9 @@ pub fn decode_entities(s: &str) -> String {
     while let Some(i) = rest.find('&') {
         out.push_str(&rest[..i]);
         rest = &rest[i..];
-        let end = rest[1..].find(|c: char| c == ';' || c == '&' || c.is_whitespace() || c == '<').map(|e| e + 1);
+        let end = rest[1..]
+            .find(|c: char| c == ';' || c == '&' || c.is_whitespace() || c == '<')
+            .map(|e| e + 1);
         match end {
             Some(e) if e <= 12 && rest.as_bytes().get(e) == Some(&b';') => {
                 let name = &rest[1..e];
@@ -148,7 +208,11 @@ pub fn decode_entities(s: &str) -> String {
                     continue;
                 }
                 if let Some(num) = name.strip_prefix('#') {
-                    let v = if let Some(h) = num.strip_prefix(['x', 'X']) { u32::from_str_radix(h, 16).ok() } else { num.parse().ok() };
+                    let v = if let Some(h) = num.strip_prefix(['x', 'X']) {
+                        u32::from_str_radix(h, 16).ok()
+                    } else {
+                        num.parse().ok()
+                    };
                     if let Some(c) = v.and_then(char::from_u32) {
                         out.push(c);
                         rest = &rest[e + 1..];
@@ -228,7 +292,11 @@ struct TextBuf {
 
 impl TextBuf {
     fn new() -> TextBuf {
-        TextBuf { out: String::new(), pending_space: false, pending_newline: false }
+        TextBuf {
+            out: String::new(),
+            pending_space: false,
+            pending_newline: false,
+        }
     }
     fn push(&mut self, s: &str) {
         for c in s.chars() {
@@ -265,7 +333,12 @@ pub fn extract(html: &str, base: Option<&str>) -> Page {
     let b = html.as_bytes();
     let mut i = 0;
     let mut text_start = 0;
-    let flush = |from: usize, to: usize, text: &mut TextBuf, title: &mut String, in_title: bool, cur: &mut Option<(usize, String)>| {
+    let flush = |from: usize,
+                 to: usize,
+                 text: &mut TextBuf,
+                 title: &mut String,
+                 in_title: bool,
+                 cur: &mut Option<(usize, String)>| {
         if from < to {
             let raw = &html[from..to];
             let t = decode_entities(raw);
@@ -286,13 +359,30 @@ pub fn extract(html: &str, base: Option<&str>) -> Page {
         }
         // 註解、doctype、CDATA
         if html[i..].starts_with("<!--") {
-            flush(text_start, i, &mut text, &mut title, in_title, &mut cur_link);
-            i = html[i + 4..].find("-->").map(|e| i + 4 + e + 3).unwrap_or(b.len());
+            flush(
+                text_start,
+                i,
+                &mut text,
+                &mut title,
+                in_title,
+                &mut cur_link,
+            );
+            i = html[i + 4..]
+                .find("-->")
+                .map(|e| i + 4 + e + 3)
+                .unwrap_or(b.len());
             text_start = i;
             continue;
         }
         if html[i..].starts_with("<!") || html[i..].starts_with("<?") {
-            flush(text_start, i, &mut text, &mut title, in_title, &mut cur_link);
+            flush(
+                text_start,
+                i,
+                &mut text,
+                &mut title,
+                in_title,
+                &mut cur_link,
+            );
             i = html[i..].find('>').map(|e| i + e + 1).unwrap_or(b.len());
             text_start = i;
             continue;
@@ -301,7 +391,14 @@ pub fn extract(html: &str, base: Option<&str>) -> Page {
             i += 1;
             continue;
         };
-        flush(text_start, i, &mut text, &mut title, in_title, &mut cur_link);
+        flush(
+            text_start,
+            i,
+            &mut text,
+            &mut title,
+            in_title,
+            &mut cur_link,
+        );
         i = end;
         text_start = end;
         let name = tag.name.as_str();
@@ -325,7 +422,9 @@ pub fn extract(html: &str, base: Option<&str>) -> Page {
         if SKIP.contains(&name) {
             // 跳到對應的結束標籤
             let close = format!("</{name}");
-            i = find_ci(html, i, &close).map(|e| html[e..].find('>').map(|g| e + g + 1).unwrap_or(b.len())).unwrap_or(b.len());
+            i = find_ci(html, i, &close)
+                .map(|e| html[e..].find('>').map(|g| e + g + 1).unwrap_or(b.len()))
+                .unwrap_or(b.len());
             text_start = i;
             continue;
         }
@@ -351,7 +450,11 @@ pub fn extract(html: &str, base: Option<&str>) -> Page {
                 }
             }
             "meta" => {
-                let key = tag.attr("name").or(tag.attr("property")).unwrap_or("").to_ascii_lowercase();
+                let key = tag
+                    .attr("name")
+                    .or(tag.attr("property"))
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
                 let content = tag.attr("content").unwrap_or("");
                 match key.as_str() {
                     "description" | "og:description" => {
@@ -392,8 +495,14 @@ pub fn extract(html: &str, base: Option<&str>) -> Page {
                     };
                     if let Some(u) = u {
                         let rel = tag.attr("rel").unwrap_or("").to_ascii_lowercase();
-                        let nofollow = rel.split_whitespace().any(|r| r == "nofollow" || r == "ugc" || r == "sponsored");
-                        page.links.push(Link { url: u, text: String::new(), nofollow });
+                        let nofollow = rel
+                            .split_whitespace()
+                            .any(|r| r == "nofollow" || r == "ugc" || r == "sponsored");
+                        page.links.push(Link {
+                            url: u,
+                            text: String::new(),
+                            nofollow,
+                        });
                         if name == "a" {
                             cur_link = Some((page.links.len() - 1, String::new()));
                         }
@@ -412,7 +521,14 @@ pub fn extract(html: &str, base: Option<&str>) -> Page {
             _ => {}
         }
     }
-    flush(text_start, b.len(), &mut text, &mut title, in_title, &mut cur_link);
+    flush(
+        text_start,
+        b.len(),
+        &mut text,
+        &mut title,
+        in_title,
+        &mut cur_link,
+    );
     if let Some((k, t)) = cur_link.take() {
         let mut tb = TextBuf::new();
         tb.push(&t);
@@ -459,14 +575,25 @@ mod tests {
         assert_eq!(p.lang, "zh-tw");
         assert!(p.nofollow && !p.noindex);
         assert_eq!(p.canonical.as_deref(), Some("https://example.org/canon"));
-        assert!(p.text.starts_with("Hello World\nFirst para with a link."), "{}", p.text);
+        assert!(
+            p.text.starts_with("Hello World\nFirst para with a link."),
+            "{}",
+            p.text
+        );
         assert!(p.text.contains("Second! ©"));
         assert!(p.text.contains("picture"));
         assert!(!p.text.contains("alert"));
         assert!(!p.text.contains("color"));
         assert!(p.text.ends_with("end"));
         let urls: Vec<&str> = p.links.iter().map(|l| l.url.as_str()).collect();
-        assert_eq!(urls, vec!["https://example.org/dir/other.html", "https://example.org/abs", "https://other.org/X"]);
+        assert_eq!(
+            urls,
+            vec![
+                "https://example.org/dir/other.html",
+                "https://example.org/abs",
+                "https://other.org/X"
+            ]
+        );
         assert!(p.links[0].nofollow);
         assert_eq!(p.links[0].text, "a link");
         assert!(!p.links[1].nofollow);
@@ -474,12 +601,18 @@ mod tests {
 
     #[test]
     fn entities() {
-        assert_eq!(decode_entities("a &lt;b&gt; &#65;&#x42; &unknown; & x"), "a <b> AB &unknown; & x");
+        assert_eq!(
+            decode_entities("a &lt;b&gt; &#65;&#x42; &unknown; & x"),
+            "a <b> AB &unknown; & x"
+        );
     }
 
     #[test]
     fn broken_html() {
-        let p = extract("<p>unclosed <a href='x'>link <b>bold", Some("https://e.org/"));
+        let p = extract(
+            "<p>unclosed <a href='x'>link <b>bold",
+            Some("https://e.org/"),
+        );
         assert_eq!(p.text, "unclosed link bold");
         assert_eq!(p.links[0].text, "link bold");
         let p = extract("a < b and c > d", None);
