@@ -1,5 +1,16 @@
 # 變更紀錄
 
+## v0.4 — 抓網頁、HTML 轉文字、編碼
+- `rusearch fetch 網址 [--links] [--json] [--timeout 秒]`：用 reqwest 抓一頁（rustls、HTTP/2、gzip），
+  逾時、內文上限 5 MB（邊讀邊算，`Content-Length` 太大就不讀）、最多轉址 5 次，錯誤分成逾時、連不上、轉址太多、太大。
+- `rusearch extract 檔案.html [--base 網址] [--links] [--json]`：本機 HTML 轉文件。
+- 編碼判斷：BOM → `Content-Type` charset → HTML 開頭 1024 位元組的 `<meta charset>` → UTF-8，用 encoding_rs 解碼，
+  壞位元組換成 U+FFFD。
+- 回應轉文件：HTML 取標題、description、lang、canonical、robots meta、連結；Markdown、純文字取第一行當標題、
+  抓 `[文字](網址)`、`<網址>`、裸網址；ETag、Last-Modified 記在 `meta`。其他內容型別略過。
+- `file://` 網址讀本機檔案（內容型別看副檔名）。
+- 測試用本機假伺服器：Big5、Shift_JIS、轉址、轉址迴圈、大小上限、逾時、User-Agent、If-None-Match。
+
 ## v0.3 — Unicode 分詞、改用 Tantivy、wasm
 - 分詞器支援整個 Unicode（使用者要求，2026-12-18）：NFKC、大小寫折疊（含 ß、詞尾 ς）、去掉零寬字元與異體字選擇器；
   中日（漢字、假名、注音）、韓、泰、寮、高棉、緬甸等不用空白分詞的文字切 n 字詞，組合字元跟著前一個字；其他文字切詞。

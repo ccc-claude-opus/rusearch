@@ -78,7 +78,7 @@ v0.2 自己寫的引擎和它用同一個分詞器比較（8.2 萬份中文文�
 - 命令列：`index`、`search`、`stats`、`get`、`pack`、`tokenize`。
 - 索引包（`RSPACK01`）與 wasm 介面，用 Node 實測。
 
-### v0.4 URL、HTML、抓網頁
+### v0.4 URL、HTML、抓網頁 ✅
 - URL 正規化、HTML 轉文字（掃位元組，取 title、description、lang、連結、nofollow、robots meta、canonical、編碼）。
 - 用 reqwest 抓網頁：逾時、大小上限、User-Agent、轉址、Content-Type、gzip。
 - 命令列：`fetch 網址 [--links] [--json]`、`extract page.html --base 網址 [--json]`。

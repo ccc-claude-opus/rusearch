@@ -1,6 +1,7 @@
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use rusearch::doc::{for_each_doc, read_jsonl};
+use rusearch::fetch;
 use rusearch::render::{self, ResultsView};
 use rusearch::tokenize::{Grams, tokenize};
 use rusearch::util::human_bytes;
@@ -59,6 +60,30 @@ enum Cmd {
         index: PathBuf,
         #[arg(short = 'o', long = "out")]
         out: PathBuf,
+    },
+    /// 抓一個網頁，顯示標題、內文和連結
+    Fetch {
+        url: String,
+        /// 列出連結
+        #[arg(long)]
+        links: bool,
+        /// 輸出文件 JSON（一行，可以直接接到 index）
+        #[arg(long)]
+        json: bool,
+        /// 逾時秒數
+        #[arg(long, default_value_t = 20)]
+        timeout: u64,
+    },
+    /// 把本機 HTML 檔轉成文件
+    Extract {
+        file: PathBuf,
+        /// 頁面網址（解相對連結用）
+        #[arg(long)]
+        base: Option<String>,
+        #[arg(long)]
+        links: bool,
+        #[arg(long)]
+        json: bool,
     },
     /// 顯示分詞結果
     Tokenize {
@@ -189,6 +214,33 @@ fn run(cli: Cli) -> Result<()> {
             );
             Ok(())
         }
+        Cmd::Fetch {
+            url,
+            links,
+            json,
+            timeout,
+        } => cmd_fetch(&url, links, json, timeout),
+        Cmd::Extract {
+            file,
+            base,
+            links,
+            json,
+        } => {
+            let bytes =
+                std::fs::read(&file).with_context(|| format!("讀不到 {}", file.display()))?;
+            let base = base.unwrap_or_else(|| "file:///".into());
+            let r = fetch::Response {
+                url: base.clone(),
+                final_url: base,
+                status: 200,
+                content_type: "text/html".into(),
+                body: bytes,
+                ..Default::default()
+            };
+            let p = fetch::response_to_page(&r).expect("html is supported");
+            print_page(&p, links, json);
+            Ok(())
+        }
         Cmd::Tokenize { query, grams, text } => {
             let t = text.join(" ");
             let g = parse_grams(&grams)?;
@@ -200,6 +252,55 @@ fn run(cli: Cli) -> Result<()> {
                 println!("{}", tokenize(&t, g).join(" | "));
             }
             Ok(())
+        }
+    }
+}
+
+fn cmd_fetch(url: &str, links: bool, json: bool, timeout: u64) -> Result<()> {
+    let u = rusearch::urlx::normalize(url).ok_or_else(|| anyhow::anyhow!("網址不合法：{url}"))?;
+    let f = fetch::Fetcher::new(fetch::FetchOptions {
+        timeout: std::time::Duration::from_secs(timeout),
+        ..Default::default()
+    })?;
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let r = rt.block_on(f.fetch(&u, &[]));
+    if let Some(e) = &r.error {
+        bail!("{e}");
+    }
+    eprintln!("HTTP {} {} {}", r.status, r.content_type, r.final_url);
+    let Some(p) = fetch::response_to_page(&r) else {
+        bail!("不支援的內容型別：{}", r.content_type);
+    };
+    print_page(&p, links, json);
+    if !r.ok() {
+        bail!("HTTP {}", r.status);
+    }
+    Ok(())
+}
+
+fn print_page(p: &fetch::FetchedPage, links: bool, json: bool) {
+    if json {
+        println!("{}", p.doc.to_json_line());
+    } else {
+        println!("標題：{}", p.doc.title);
+        println!("網址：{}", p.doc.url);
+        if p.noindex {
+            println!("標記：noindex");
+        }
+        if p.nofollow {
+            println!("標記：nofollow");
+        }
+        println!("內文：{} 字", p.doc.body.chars().count());
+        println!("連結：{} 個", p.links.len());
+        println!("----");
+        println!("{}", p.doc.body.chars().take(600).collect::<String>());
+    }
+    if links {
+        for l in &p.links {
+            let nf = if l.nofollow { " (nofollow)" } else { "" };
+            println!("{}\t{}{nf}", l.url, l.text);
         }
     }
 }

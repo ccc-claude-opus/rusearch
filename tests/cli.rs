@@ -77,3 +77,39 @@ fn refuses_non_index_dir() {
         .unwrap();
     assert!(!out.status.success());
 }
+
+#[test]
+fn extract_then_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let html = dir.path().join("p.html");
+    std::fs::write(
+        &html,
+        r#"<html lang="ja"><head><title>東京の天気</title>
+<meta name="description" content="今日は晴れ"></head>
+<body><nav>menu</nav><p>明日は雨。<a href="b.html">次へ</a></p><script>var x=1</script></body></html>"#,
+    )
+    .unwrap();
+    let out = run(&[
+        "extract",
+        html.to_str().unwrap(),
+        "--base",
+        "https://ex.jp/w/a.html",
+        "--json",
+        "--links",
+    ]);
+    let mut lines = out.lines();
+    let doc: serde_json::Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+    assert_eq!(doc["id"], "https://ex.jp/w/a.html");
+    assert_eq!(doc["title"], "東京の天気");
+    assert_eq!(doc["meta"]["lang"], "ja");
+    assert!(!doc["body"].as_str().unwrap().contains("var x"));
+    assert_eq!(lines.next().unwrap(), "https://ex.jp/w/b.html\t次へ");
+
+    let jsonl = dir.path().join("d.jsonl");
+    std::fs::write(&jsonl, format!("{doc}\n")).unwrap();
+    let idx = dir.path().join("idx");
+    run(&["index", jsonl.to_str().unwrap(), "-o", idx.to_str().unwrap()]);
+    let out = run(&["search", "-i", idx.to_str().unwrap(), "--json", "雨"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["hits"][0]["id"], "https://ex.jp/w/a.html");
+}

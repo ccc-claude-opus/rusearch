@@ -55,6 +55,20 @@ rusearch tokenize "東京ﾀﾜｰに行く Ｌｅａｎ４"     # 東京 | 京�
 rusearch tokenize --query "搜尋引擎 數"          # "搜尋@0 引擎@2" | 數*
 ```
 
+### 抓網頁
+
+```sh
+rusearch fetch https://example.org/ --links        # 標題、內文開頭、連結
+rusearch fetch https://example.org/ --json >> docs.jsonl   # 一行文件 JSON，可以直接建索引
+rusearch extract page.html --base https://example.org/page.html --json
+```
+
+- 編碼：BOM、`Content-Type` 的 charset、`<meta charset>`，都沒有當 UTF-8（Big5、GBK、Shift_JIS、EUC-KR 等都可以）。
+- 逾時 20 秒（`--timeout`）、內文上限 5 MB、最多轉址 5 次、自動解 gzip；User-Agent 是 `rusearch/版本 (+專案網址)`。
+- HTML 取標題、description（放在內文最前面）、lang、canonical、robots meta（noindex、nofollow）和連結；
+  純文字和 Markdown 用第一行當標題，網址當連結。ETag、Last-Modified 記在 `meta`，之後更新用條件請求。
+- `file://` 網址直接讀本機檔案。
+
 ### 給 rucloud 網站用
 
 ```sh
@@ -76,7 +90,8 @@ node scripts/wasm-smoke.mjs target/wasm32-unknown-unknown/wasm/rusearch_wasm.was
 | `crates/core/src/snippet.rs`、`render.rs`、`doc.rs` | 摘要、輸出、文件 JSONL |
 | `crates/wasm/src/lib.rs` | wasm 介面（`load`、`search`、`doc`、`stats`） |
 | `src/main.rs` | 命令列 |
-| `src/html.rs`、`src/urlx.rs`、`src/util.rs` | HTML 轉文字、URL 正規化、日期等工具（v0.4 起用） |
+| `src/fetch.rs` | 抓網頁（reqwest）、編碼判斷、回應轉文件 |
+| `src/html.rs`、`src/urlx.rs`、`src/util.rs` | HTML 轉文字、URL 正規化、日期等工具 |
 
 ## 授權
 

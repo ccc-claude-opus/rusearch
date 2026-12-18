@@ -5,6 +5,7 @@
 
 pub use rusearch_core::*;
 
+pub mod fetch;
 pub mod html;
 pub mod urlx;
 pub mod util;
