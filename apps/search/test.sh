@@ -1,18 +1,20 @@
 #!/bin/sh
 # 對跑起來的網站做整合測試（索引用 data/sample.jsonl）。
 # 用法：./test.sh [網址]，預設 http://127.0.0.1:8787
+#   依網域分派時：CURL_EXTRA='--resolve search.rucloud.cc:8080:127.0.0.1' ./test.sh http://search.rucloud.cc:8080
 set -eu
 base=${1:-http://127.0.0.1:8787}
+extra=${CURL_EXTRA:-}
 fail=0
 check() { # 說明 期望字串 curl 參數…
   name=$1; want=$2; shift 2
-  got=$(curl -s --noproxy '*' "$@" 2>&1 || true)
+  got=$(curl -s --noproxy '*' $extra "$@" 2>&1 || true)
   case "$got" in
     *"$want"*) echo "ok   $name" ;;
     *) echo "FAIL $name：要有 $want"; echo "     得到：$(printf %s "$got" | head -c 300)"; fail=1 ;;
   esac
 }
-code() { curl -s --noproxy '*' -o /dev/null -w '%{http_code}' "$@"; }
+code() { curl -s --noproxy '*' $extra -o /dev/null -w '%{http_code}' "$@"; }
 check health ok "$base/health"
 check stats '"docs":11' "$base/api/stats"
 check stats-leansearch-path '"format":"rusearch-tantivy-2"' "$base/stats"
@@ -29,5 +31,5 @@ check cors 'access-control-allow-origin: *' -D - -o /dev/null "$base/api/stats"
 [ "$(code "$base/api/search?q=x&n=abc")" = 400 ] && echo "ok   bad-param-400" || { echo "FAIL bad-param-400"; fail=1; }
 [ "$(code -X POST "$base/api/search")" = 405 ] && echo "ok   post-405" || { echo "FAIL post-405"; fail=1; }
 [ "$(code "$base/api/nope")" = 404 ] && echo "ok   path-404" || { echo "FAIL path-404"; fail=1; }
-[ "$(curl -s --noproxy '*' "$base/api/export?max=100" | wc -l)" -eq 11 ] && echo "ok   export-all" || { echo "FAIL export-all"; fail=1; }
+[ "$(curl -s --noproxy '*' $extra "$base/api/export?max=100" | wc -l)" -eq 11 ] && echo "ok   export-all" || { echo "FAIL export-all"; fail=1; }
 exit $fail

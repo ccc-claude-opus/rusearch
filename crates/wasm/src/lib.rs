@@ -71,7 +71,7 @@ pub extern "C" fn out_len() -> u32 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn load(p: *mut u8, n: usize) -> u32 {
     let b = unsafe { take(p, n) };
-    match rusearch_core::pack::open_packed(&b) {
+    match rusearch_core::pack::open_packed_owned(b) {
         Ok(e) => {
             ENGINE.with(|g| *g.borrow_mut() = Some(e));
             set_out(String::new());

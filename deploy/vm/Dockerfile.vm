@@ -1,0 +1,28 @@
+# 測試機用的映像：rucloud.cc 的 Dockerfile 在這台測試機建不起來（容器沒有對外網路，
+# 代理又不放行 deb.debian.org），所以：
+#   - 不跑 apt-get（沒有 curl、setcap）：rucloud 改聽 1024 以上的埠，健康檢查改用 node
+#   - 官方 release 的 rucloud 執行檔由主機先下載放進建置資料夾，映像裡照樣用 .sha256 驗證
+# 其他（node:24-bookworm-slim、執行檔、ENTRYPOINT、CMD）和正式主機相同。
+#   ./fetch-release.sh v1.7.1 && docker build -f Dockerfile.vm --build-arg RUCLOUD_VERSION=v1.7.1 -t rucloud-cc:v1.7.1 .
+FROM node:24-bookworm-slim
+
+ARG RUCLOUD_VERSION=v1.7.1
+ARG TARGETARCH
+COPY release/ /tmp/release/
+
+RUN set -eux; \
+    case "$TARGETARCH" in \
+      amd64) target=x86_64-unknown-linux-musl ;; \
+      arm64) target=aarch64-unknown-linux-musl ;; \
+      *) echo "不支援的架構 $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    name="rucloud-${RUCLOUD_VERSION}-${target}"; \
+    cd /tmp/release; \
+    sha256sum -c "$name.tar.gz.sha256"; \
+    tar -xzf "$name.tar.gz"; \
+    install -m 755 "$name/rucloud" /usr/local/bin/rucloud; \
+    rm -rf /tmp/release; \
+    rucloud --version
+
+ENTRYPOINT ["rucloud"]
+CMD ["serve", "/etc/rucloud/rucloud.toml"]

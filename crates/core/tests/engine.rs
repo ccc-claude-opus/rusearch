@@ -126,6 +126,24 @@ fn pack_roundtrip_on_disk() {
     assert_eq!(e.search("搜尋引擎", &opts).unwrap().total, 49);
     assert!(e.get("d3").unwrap().is_none());
     assert!(rusearch_core::pack::open_packed(b"nope").is_err());
+    // 零複製的版本結果一樣（兩個分段、有刪除）
+    let z = rusearch_core::pack::open_packed_owned(packed.clone()).unwrap();
+    assert_eq!(z.num_docs(), 49);
+    for q in ["搜尋引擎", "文件 7", "search", "\"engine search\""] {
+        let a = e.search(q, &opts).unwrap();
+        let b = z.search(q, &opts).unwrap();
+        assert_eq!(a.total, b.total, "{q}");
+        let ids = |r: &rusearch_core::render::ResultsView| {
+            r.hits
+                .iter()
+                .map(|h| (h.id.clone(), h.score))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&a), ids(&b), "{q}");
+    }
+    assert_eq!(z.get("d10").unwrap(), e.get("d10").unwrap());
+    assert!(z.get("d3").unwrap().is_none());
+    assert!(rusearch_core::pack::open_packed_owned(b"nope".to_vec()).is_err());
 }
 
 #[test]

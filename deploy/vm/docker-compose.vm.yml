@@ -1,0 +1,9 @@
+# 測試機用，疊在 rucloud.cc 的 docker-compose.yml 上：
+#   docker compose -f docker-compose.yml -f docker-compose.vm.yml up -d --no-build
+# 設定檔換成 rucloud.vm.toml（沒有 HTTPS、邊緣埠 8080），健康檢查改用 node（Dockerfile.vm 沒有 curl）。
+services:
+  rucloud:
+    volumes:
+      - ./rucloud.vm.toml:/etc/rucloud/rucloud.toml:ro
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8799/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]

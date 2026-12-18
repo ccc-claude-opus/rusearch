@@ -1,5 +1,4 @@
-# ./build.sh 產生
-src/rusearch.wasm
-src/index.bin
+# src/rusearch.wasm、src/index.bin 由 ./build.sh 產生；repo 裡放的是 data/sample.jsonl 的版本，
+# 讓 rupm install / rucloud deploy 拿到就能跑。換成自己的索引後不必 commit。
 .rucloud/
 .wrangler/
