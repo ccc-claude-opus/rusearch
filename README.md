@@ -6,7 +6,9 @@
 [Tantivy](https://github.com/quickwit-oss/tantivy)（Rust 的全文檢索函式庫），rusearch 自己做分詞（支援所有 Unicode 文字，
 中日韓文用 n 字詞）、查詢轉換、摘要、爬蟲與 rucloud 網站。
 
-規劃見 [doc/roadmap.md](doc/roadmap.md)，分詞的設計與量測見 [doc/tokenize.md](doc/tokenize.md)，各版變更見 [CHANGELOG.md](CHANGELOG.md)。
+規劃見 [doc/roadmap.md](doc/roadmap.md)，分詞的設計與量測見 [doc/tokenize.md](doc/tokenize.md)，
+格式見 [doc/format.md](doc/format.md)，API 見 [doc/api.md](doc/api.md)，
+部署與上線見 [doc/deploy.md](doc/deploy.md)，各版變更見 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 建置
 
@@ -210,6 +212,17 @@ rusearch export -i idx --max 200 tag:lean4 'stars:>=10'    # 印到標準輸出
 
 一行一筆：`id`、`url`、`title`、`tags`、`description`（`meta.description`，沒有就取內文前 300 字）、
 `stars`、`forks`、`lean`、`toolchain`、`license`（`meta` 同名欄位）、`updated`（`meta.pushedAt`）、`score`；沒有的值是 `null`。
+
+### 量速度
+
+```sh
+rusearch bench -i idx                       # 內建混合查詢組（英文、中文、片語、tag、meta、單字）
+rusearch bench -i idx 'lean proof' 數學      # 一個參數一個查詢
+rusearch bench -i idx --rounds 50 --json --boost stars
+```
+
+每個查詢先暖身（預設 3 輪）再計時（預設 20 輪，回 10 筆），印平均、p50、p95、最慢（毫秒，
+含摘要產生，不含開索引）。
 
 ### 搜尋網站（rucloud）
 

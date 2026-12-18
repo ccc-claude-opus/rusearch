@@ -63,6 +63,37 @@ fn index_and_search() {
 }
 
 #[test]
+fn bench_reports_query_times() {
+    let dir = tempfile::tempdir().unwrap();
+    let idx = dir.path().join("idx");
+    let idx = idx.to_str().unwrap();
+    run(&["index", "data/sample.jsonl", "-o", idx]);
+    let out = run(&[
+        "bench", "-i", idx, "--rounds", "3", "--warmup", "1", "--json", "lean", "數學",
+    ]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["docs"], 11);
+    assert_eq!(v["queries"].as_array().unwrap().len(), 2);
+    assert!(v["queries"][0]["total"].as_u64().unwrap() > 0);
+    for q in v["queries"].as_array().unwrap() {
+        assert_eq!(q["rounds"], 3);
+        assert!(q["avgMs"].as_f64().unwrap() >= 0.0);
+        assert!(q["p95Ms"].as_f64().unwrap() >= q["p50Ms"].as_f64().unwrap());
+        assert!(q["maxMs"].as_f64().unwrap() >= q["p95Ms"].as_f64().unwrap());
+    }
+    // 沒給查詢用內建組；文字格式也要能跑
+    let out = run(&["bench", "-i", idx, "--rounds", "1", "--warmup", "0"]);
+    assert!(out.contains("搜尋引擎"), "{out}");
+    assert!(out.contains("p95"), "{out}");
+    // rounds 0 不接受
+    let o = bin()
+        .args(["bench", "-i", idx, "--rounds", "0"])
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+}
+
+#[test]
 fn refuses_non_index_dir() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("x.txt"), "hi").unwrap();

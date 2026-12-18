@@ -109,8 +109,8 @@ v0.2 自己寫的引擎和它用同一個分詞器比較（8.2 萬份中文文�
 - 索引包放應用資料夾或 R2（`rusearch pack` 產生）。
 - `rucloud dev` 跑整合測試；同一份程式也能 `wrangler deploy`。
 
-### v1.0 驗收與發佈準備
-- 用 rucloud.cc 的 docker compose 在本機把 rucloud＋rusearch 跑起來，透過 rucloud 測搜尋頁與 API，記錄步驟與結果（[doc/deploy.md](deploy.md)）。
-- search.rucloud.cc 的部署設定與步驟（只寫文件，不動正式主機）。
-- rupm：網站以 `app` 登記到 rupm.rucloud.cc 的步驟；Rust 函式庫用 `rupm install rust:ccc-claude-opus/rusearch` 從 GitHub 裝。
-- `bench` 指令、`doc/format.md`、`doc/api.md`。
+### v1.0 驗收與發佈準備 ✅
+- 用 rucloud.cc 的 docker compose 在本機把 rucloud＋rusearch 跑起來，透過 rucloud 測搜尋頁與 API，記錄步驟與結果（[deploy.md](deploy.md)）。2026-12-18 驗收：`deploy/vm/run-vm-test.sh` 全程跑通，`apps/search/test.sh` 17 項全過、portal 200（雲端 VM 的 sandbox 擋 setns，以 podman+crun 等價執行同一份腳本與 compose 檔，差異見 deploy.md）。
+- search.rucloud.cc 的部署設定與步驟（只寫文件，不動正式主機）：[deploy.md](deploy.md)。search 是「上傳的網站」，`scripts/upload-site.sh apps/search search` 部署，DNS 萬用字元已存在、憑證第一次連線自動申請。
+- rupm：網站以 `app` 登記到 rupm.rucloud.cc 的步驟（[deploy.md](deploy.md)、`deploy/publish-rupm.sh` 預設 dry-run，名稱必須明寫 `rusearch`）；Rust 函式庫用 `rupm install rust:ccc-claude-opus/rusearch` 從 GitHub 裝。登記本身等 v1.0 push 後再做（本次不發布）。
+- `bench` 指令、[format.md](format.md)、[api.md](api.md)。

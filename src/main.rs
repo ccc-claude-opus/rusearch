@@ -211,6 +211,28 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// 量查詢速度：每個查詢跑多輪，印平均／p50／p95／最慢（毫秒）
+    Bench {
+        #[arg(short = 'i', long = "index")]
+        index: PathBuf,
+        /// 每個查詢跑幾輪（不含暖身）
+        #[arg(long, default_value_t = 20)]
+        rounds: usize,
+        /// 暖身幾輪（不計時）
+        #[arg(long, default_value_t = 3)]
+        warmup: usize,
+        /// 每個查詢回幾筆
+        #[arg(short = 'n', default_value_t = 10)]
+        n: usize,
+        /// meta 數字欄位加權，同 search --boost
+        #[arg(long)]
+        boost: Vec<String>,
+        /// 輸出 JSON
+        #[arg(long)]
+        json: bool,
+        /// 查詢（一個參數一個查詢，要用引號包）；沒給時用內建的混合查詢組
+        queries: Vec<String>,
+    },
     /// 顯示分詞結果
     Tokenize {
         /// 顯示查詢會用的條件
@@ -479,6 +501,15 @@ fn run(cli: Cli) -> Result<()> {
             print_page(&p, links, json);
             Ok(())
         }
+        Cmd::Bench {
+            index,
+            rounds,
+            warmup,
+            n,
+            boost,
+            json,
+            queries,
+        } => cmd_bench(&index, rounds, warmup, n, &boost, json, queries),
         Cmd::Tokenize { query, grams, text } => {
             let t = text.join(" ");
             let g = parse_grams(&grams)?;
@@ -1080,6 +1111,123 @@ fn cmd_refresh(
         t0.elapsed().as_secs_f64()
     );
     Ok(())
+}
+
+/// 沒給查詢時的內建組：英文、中文、片語、欄位、meta 各一種。
+const BENCH_QUERIES: &[&str] = &[
+    "lean",
+    "搜尋引擎",
+    "\"proof search\"",
+    "tag:lean4",
+    "stars:>=100",
+    "數",
+];
+
+fn cmd_bench(
+    index: &Path,
+    rounds: usize,
+    warmup: usize,
+    n: usize,
+    boost: &[String],
+    json: bool,
+    queries: Vec<String>,
+) -> Result<()> {
+    if rounds == 0 {
+        bail!("--rounds 至少 1");
+    }
+    if n == 0 {
+        bail!("-n 至少 1");
+    }
+    let queries: Vec<String> = if queries.is_empty() {
+        BENCH_QUERIES.iter().map(|s| s.to_string()).collect()
+    } else {
+        queries
+    };
+    let mut b = Vec::new();
+    for x in boost {
+        b.extend(rusearch::parse_boost(x)?);
+    }
+    let t0 = Instant::now();
+    let e = Engine::open(index)?;
+    let open_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let stats = e.stats()?;
+    let opts = SearchOptions {
+        n,
+        boost: b,
+        ..Default::default()
+    };
+    let pct = |sorted: &[f64], p: f64| -> f64 {
+        let i = ((sorted.len() as f64 * p).ceil() as usize).clamp(1, sorted.len()) - 1;
+        sorted[i]
+    };
+    let mut rows = Vec::new();
+    for q in &queries {
+        let mut total = 0;
+        for _ in 0..warmup {
+            total = e.search(q, &opts)?.total;
+        }
+        let mut ms = Vec::with_capacity(rounds);
+        for _ in 0..rounds {
+            let t = Instant::now();
+            let r = e.search(q, &opts)?;
+            ms.push(t.elapsed().as_secs_f64() * 1000.0);
+            total = r.total;
+            std::hint::black_box(r.count);
+        }
+        ms.sort_by(|a, b| a.total_cmp(b));
+        rows.push(serde_json::json!({
+            "query": q,
+            "total": total,
+            "rounds": rounds,
+            "avgMs": round3(ms.iter().sum::<f64>() / ms.len() as f64),
+            "p50Ms": round3(pct(&ms, 0.50)),
+            "p95Ms": round3(pct(&ms, 0.95)),
+            "maxMs": round3(*ms.last().unwrap()),
+        }));
+    }
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string(&serde_json::json!({
+                "index": index.display().to_string(),
+                "docs": stats.docs,
+                "segments": stats.segments,
+                "openMs": round3(open_ms),
+                "n": n,
+                "warmup": warmup,
+                "queries": rows,
+            }))?
+        );
+        return Ok(());
+    }
+    println!(
+        "索引 {}：{} 份文件、{} 個分段，開啟 {:.2} ms；每查詢暖身 {warmup} 輪、計時 {rounds} 輪、回 {n} 筆",
+        index.display(),
+        stats.docs,
+        stats.segments,
+        open_ms
+    );
+    println!(
+        "{:<24} {:>8} {:>9} {:>9} {:>9} {:>9}",
+        "查詢", "筆數", "平均", "p50", "p95", "最慢"
+    );
+    for r in &rows {
+        println!(
+            "{:<24} {:>8} {:>8.3} {:>8.3} {:>8.3} {:>8.3}",
+            r["query"].as_str().unwrap(),
+            r["total"],
+            r["avgMs"].as_f64().unwrap(),
+            r["p50Ms"].as_f64().unwrap(),
+            r["p95Ms"].as_f64().unwrap(),
+            r["maxMs"].as_f64().unwrap(),
+        );
+    }
+    println!("（單位：毫秒；含摘要產生，不含開索引）");
+    Ok(())
+}
+
+fn round3(x: f64) -> f64 {
+    (x * 1000.0).round() / 1000.0
 }
 
 fn cmd_stats(index: &Path, json: bool) -> Result<()> {

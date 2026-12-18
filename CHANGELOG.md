@@ -1,5 +1,24 @@
 # 變更紀錄
 
+## v1.0 — 驗收與發佈準備
+- `rusearch bench -i 索引 [--rounds N] [--warmup N] [-n 筆數] [--boost …] [--json] [查詢…]`：
+  每個查詢暖身後計時多輪，印平均／p50／p95／最慢（毫秒，含摘要）。
+  沒給查詢用內建混合組（英文、中文、片語、`tag:`、meta、單字）。
+  sample 索引（11 份）實測：多數查詢 0.015–0.051 ms，單字前綴查詢約 1.3 ms。
+- 文件：`doc/deploy.md`（本機 docker compose 驗收、search.rucloud.cc 上線步驟、
+  rupm 登記步驟）、`doc/format.md`（文件 JSONL、索引目錄、索引包 `RSPACK01`）、
+  `doc/api.md`（HTTP API 與 wasm 介面）。
+- 本機驗收：用 rucloud.cc 的 docker compose 排法跑 rucloud v1.7.1，
+  部署搜尋網站成應用 `search`，經網域分派測 `apps/search/test.sh` 17 項全過、
+  portal 200（`deploy/vm/run-vm-test.sh`；雲端 VM 的 sandbox 擋 setns，
+  以 podman+crun 等價執行同一份腳本，差異見 doc/deploy.md）。
+- `apps/search/` 附預建 `rusearch.wasm`（2,895,548 B）與範例 `index.bin`，
+  `rupm install app:rusearch` 裝下來就能部署；`deploy/publish-rupm.sh`
+  預設 dry-run 檢查登記條件，加 `--yes` 才真的登記（名稱必須是 `rusearch`，
+  否則登記成 `app:search`）。不發 crates.io。
+- wasm 索引包零複製載入（每個檔案是同一塊記憶體的切片）並 strip，約 2.9 MB。
+- 版號 1.0.0。索引格式維持 `rusearch-tantivy-2`，v0.9 以後的索引不用重建。
+
 ## v0.10 — rucloud 搜尋網站
 - `apps/search/`：Cloudflare Workers 寫法（`wrangler.jsonc` + `src/worker.js`），`import` 載入 `rusearch.wasm`
   （CompiledWasm）和索引包 `index.bin`（Data）；有 R2 綁定 `INDEX` 時改從 R2 讀。
