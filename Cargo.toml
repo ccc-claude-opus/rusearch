@@ -24,4 +24,5 @@ url = "2.5.9"
 zstd = "0.14.5"
 
 [dev-dependencies]
+tantivy = "0.27.0"
 tempfile = "3.27.0"
