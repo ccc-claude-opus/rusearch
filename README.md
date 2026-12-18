@@ -124,6 +124,32 @@ rusearch index repos.jsonl -o idx
 每個 repo 的文件：id `github:owner/name`，內文是描述加 README，標籤是 topics 和語言，
 `meta` 有 `stars`、`forks`、`language`、`license`、`createdAt`、`pushedAt`、`lean`、`toolchain` 等。
 
+### 增量更新
+
+索引不用每次重建。新抓到的文件用 `--add` 加進去，同 id 的舊文件自動作廢；也可以刪文件。
+分段多了再合併：
+
+```sh
+# GitHub：只收某天以後有 push 的 repo，加進索引
+rusearch github config/github-lean.json -o new.jsonl --since 2026-12-18
+rusearch index new.jsonl -o idx --add
+
+# 網頁：用 ETag / Last-Modified 重新檢查爬過的頁面，只輸出有變的，不見的列進刪除清單
+rusearch refresh pages.jsonl -o changed.jsonl --deleted gone.txt
+rusearch index changed.jsonl -o idx --add --delete-file gone.txt
+
+rusearch delete -i idx https://example.org/old-page   # 直接刪（網頁的 id 就是網址）
+rusearch compact -i idx                               # 合併成一個分段
+```
+
+- `--add` 用索引原本的內文存法和 n 字切法（給了不同的 `--body`、`--grams` 會提醒，不會改）。
+- 合併直接用 Tantivy 的分段，不需要原始 JSONL，所以 `--body none` 的索引也能一直增量更新。
+- 刪掉或被取代的文件在合併前還會稍微影響分數；`compact` 之後跟整個重建的結果一模一樣（有測試）。
+- `refresh`：只檢查 id 是 http/https 網址的文件（`github:…` 略過）。304 或內容一樣是沒變；
+  404、410、變成 noindex、robots.txt 現在不准算不見了；轉到別的網址時舊的算不見、新網址的文件算有變；
+  逾時、5xx 等錯誤不動，下次再試。同一網站一次一個請求、間隔 `--delay-ms`（預設 1000），不同網站同時查
+  （`--concurrency`，預設 8）。
+
 ### 過濾條件
 
 爬的時候（設定檔的 `filter`）、事後（`filter` 指令）或建索引時（`index --filter`）都能用同一份條件：
@@ -170,6 +196,7 @@ node scripts/wasm-smoke.mjs target/wasm32-unknown-unknown/wasm/rusearch_wasm.was
 | `src/crawl.rs`、`src/robots.rs`、`src/glob.rs` | 爬蟲、robots.txt、網址樣式 |
 | `src/filter.rs` | 過濾條件 |
 | `src/github.rs` | GitHub 轉接器 |
+| `src/refresh.rs` | 用條件請求重新檢查網頁 |
 | `src/html.rs`、`src/urlx.rs`、`src/util.rs` | HTML 轉文字、URL 正規化、日期等工具 |
 
 ## 授權

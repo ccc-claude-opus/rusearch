@@ -1,5 +1,15 @@
 # 變更紀錄
 
+## v0.8 — 增量更新
+- `rusearch index 文件… -o 索引 --add [--delete-file 清單]`：加進已有的索引，同 id 取代；索引不存在時新建。
+  先刪清單裡的 id 再加文件。`--add` 沿用索引原本的內文存法、n 字切法。
+- `rusearch delete -i 索引 id… [--file 清單]`、`rusearch compact -i 索引`（合併成一個分段、清掉舊檔）。
+- `rusearch refresh 文件… -o 有變的.jsonl [--deleted 不見的.txt]`：用 `If-None-Match`、`If-Modified-Since` 重新檢查
+  爬過的頁面。沒變、有變、不見（404、410、noindex、robots.txt 不准）、搬家（轉址：舊的刪、新的加）、錯誤（不動）、
+  略過（不是網頁）。遵守 robots.txt（讀不到時整個網站這次不動），同一網站一次一個請求，不同網站同時查。
+- 測試：分兩次加、改一份、加了再刪、`compact` 後，查詢結果（含分數）和整個重建一樣；
+  假伺服器測 refresh 的每種結果和條件請求標頭。
+
 ## v0.7 — GitHub 轉接器
 - `rusearch github 設定檔.json -o 輸出.jsonl [--state 狀態檔] [--max-repos N] [--query 查詢] [--since 日期] [--quiet]`。
 - 設定檔欄位同 leansearch（`query`、`createdFrom`、`createdTo`、`maxRepos`、`fetchReadme`、`readmeNames`、`readmeMaxChars`、

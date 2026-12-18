@@ -176,3 +176,82 @@ fn filter_and_index_filter() {
         serde_json::from_str(&run(&["stats", "-i", &p("idx"), "--json"])).unwrap();
     assert_eq!(s["docs"], 2);
 }
+
+#[test]
+fn incremental_add_delete_compact_matches_rebuild() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = |n: &str| dir.path().join(n).to_str().unwrap().to_string();
+    let text = std::fs::read_to_string("data/sample.jsonl").unwrap();
+    let lines: Vec<&str> = text.lines().filter(|l| l.starts_with('{')).collect();
+    assert!(lines.len() > 6);
+    let write = |n: &str, ls: &[String]| std::fs::write(p(n), ls.join("\n") + "\n").unwrap();
+    let owned: Vec<String> = lines.iter().map(|s| s.to_string()).collect();
+    // 一份改過的文件、一份之後會刪的文件
+    let mut changed: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+    changed["body"] = "增量更新以後的新內文 proof".into();
+    let extra = r#"{"id":"tmp:1","title":"暫時的 proof","body":"會被刪掉"}"#.to_string();
+    write("part1.jsonl", &owned[..6]);
+    write(
+        "part2.jsonl",
+        &[owned[6..].to_vec(), vec![changed.to_string(), extra]].concat(),
+    );
+    let mut final_set = owned.clone();
+    final_set[0] = changed.to_string();
+    write("all.jsonl", &final_set);
+    std::fs::write(p("gone.txt"), "tmp:1\n").unwrap();
+
+    let (inc, full) = (p("inc"), p("full"));
+    run(&["index", &p("part1.jsonl"), "-o", &inc]);
+    run(&["index", &p("part2.jsonl"), "-o", &inc, "--add"]);
+    let stats = run(&["stats", "-i", &inc, "--json"]);
+    let s: serde_json::Value = serde_json::from_str(&stats).unwrap();
+    assert_eq!(s["docs"], lines.len() + 1);
+    run(&[
+        "index",
+        "-o",
+        &inc,
+        "--add",
+        "--delete-file",
+        &p("gone.txt"),
+    ]);
+    run(&["delete", "-i", &inc, "no-such-id"]);
+    run(&["compact", "-i", &inc]);
+    let s: serde_json::Value =
+        serde_json::from_str(&run(&["stats", "-i", &inc, "--json"])).unwrap();
+    assert_eq!(s["docs"], lines.len());
+    assert_eq!(s["segments"], 1);
+    run(&["index", &p("all.jsonl"), "-o", &full]);
+    for q in [&["proof"][..], &["lean", "search"], &["增量"], &["暫時"]] {
+        let a = run(&[&["search", "-i", &inc, "--json"][..], q].concat());
+        let b = run(&[&["search", "-i", &full, "--json"][..], q].concat());
+        let (a, b): (serde_json::Value, serde_json::Value) = (
+            serde_json::from_str(&a).unwrap(),
+            serde_json::from_str(&b).unwrap(),
+        );
+        assert_eq!(a["hits"], b["hits"], "{q:?}");
+    }
+    // 不加 --add 的 --delete-file 不接受
+    let out = bin()
+        .args(["index", "-o", &inc, "--delete-file", &p("gone.txt")])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+}
+
+#[test]
+fn refresh_skips_non_web_docs() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("changed.jsonl");
+    let gone = dir.path().join("gone.txt");
+    let o = bin()
+        .args(["refresh", "data/sample.jsonl", "-o"])
+        .arg(&out)
+        .arg("--deleted")
+        .arg(&gone)
+        .output()
+        .unwrap();
+    assert!(o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("略過 11"));
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "");
+    assert_eq!(std::fs::read_to_string(&gone).unwrap(), "");
+}

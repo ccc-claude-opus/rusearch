@@ -11,6 +11,7 @@ pub mod filter;
 pub mod github;
 pub mod glob;
 pub mod html;
+pub mod refresh;
 pub mod robots;
 pub mod urlx;
 pub mod util;

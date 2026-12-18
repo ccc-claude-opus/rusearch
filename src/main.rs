@@ -27,23 +27,72 @@ enum Cmd {
     /// 從文件 JSONL 建索引
     Index {
         /// 文件 JSONL，可以多個（`-` 是標準輸入）；同一個 id 以後面的為準
-        #[arg(required = true)]
         files: Vec<PathBuf>,
         /// 索引目錄
         #[arg(short = 'o', long = "out")]
         out: PathBuf,
-        /// 內文存法：full（全文）、summary（開頭 300 字）、none（不存）
-        #[arg(long, default_value = "full")]
-        body: String,
+        /// 加進已有的索引（同 id 取代），不重建；索引不存在時就新建
+        #[arg(long)]
+        add: bool,
+        /// 先刪掉這個檔案列的 id（一行一個，`refresh --deleted` 的輸出），要配 --add
+        #[arg(long)]
+        delete_file: Option<PathBuf>,
+        /// 內文存法：full（全文，預設）、summary（開頭 300 字）、none（不存）
+        #[arg(long)]
+        body: Option<String>,
         /// 中日韓泰等不分詞文字的 n 字切法：biend（預設）、unibi、uni、unibitri
-        #[arg(long, default_value = "biend")]
-        grams: String,
+        #[arg(long)]
+        grams: Option<String>,
         /// 建索引的記憶體上限（MB）
         #[arg(long, default_value_t = DEFAULT_HEAP >> 20)]
         heap_mb: usize,
         /// 過濾條件檔，不符合的文件不收
         #[arg(long)]
         filter: Option<PathBuf>,
+    },
+    /// 從索引刪文件
+    Delete {
+        #[arg(short = 'i', long = "index")]
+        index: PathBuf,
+        /// 要刪的 id（網頁的 id 就是網址）
+        ids: Vec<String>,
+        /// 從檔案讀 id，一行一個
+        #[arg(long)]
+        file: Option<PathBuf>,
+    },
+    /// 把索引的分段合併成一個
+    Compact {
+        #[arg(short = 'i', long = "index")]
+        index: PathBuf,
+    },
+    /// 用 ETag / Last-Modified 重新檢查爬過的頁面，輸出有變的，列出不見的
+    Refresh {
+        /// 爬蟲產生的文件 JSONL，可以多個
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+        /// 有變的文件（新內容）
+        #[arg(short = 'o', long = "out")]
+        out: PathBuf,
+        /// 不見了的 id，一行一個（給 index --delete-file）
+        #[arg(long)]
+        deleted: Option<PathBuf>,
+        /// 同時檢查幾個網站
+        #[arg(long, default_value_t = 8)]
+        concurrency: usize,
+        /// 同一網站兩個請求的間隔（毫秒）
+        #[arg(long, default_value_t = 1000)]
+        delay_ms: u64,
+        #[arg(long, default_value_t = 20)]
+        timeout: u64,
+        /// robots.txt 用的名稱，也是 User-Agent 的開頭
+        #[arg(long, default_value = "rusearch")]
+        user_agent: String,
+        /// 不看 robots.txt
+        #[arg(long)]
+        ignore_robots: bool,
+        /// 不印每頁的結果
+        #[arg(long)]
+        quiet: bool,
     },
     /// 用過濾條件篩選文件 JSONL
     Filter {
@@ -244,18 +293,51 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Index {
             files,
             out,
+            add,
+            delete_file,
             body,
             grams,
             heap_mb,
             filter,
-        } => cmd_index(
-            &files,
-            &out,
-            BodyMode::parse(&body)?,
-            parse_grams(&grams)?,
-            heap_mb << 20,
-            filter.as_deref().map(load_filter).transpose()?,
-        ),
+        } => cmd_index(IndexArgs {
+            files: &files,
+            out: &out,
+            add,
+            delete_file: delete_file.as_deref(),
+            body: body.as_deref().map(BodyMode::parse).transpose()?,
+            grams: grams.as_deref().map(parse_grams).transpose()?,
+            heap: heap_mb << 20,
+            filter: filter.as_deref().map(load_filter).transpose()?,
+        }),
+        Cmd::Delete { index, ids, file } => cmd_delete(&index, ids, file.as_deref()),
+        Cmd::Compact { index } => cmd_compact(&index),
+        Cmd::Refresh {
+            files,
+            out,
+            deleted,
+            concurrency,
+            delay_ms,
+            timeout,
+            user_agent,
+            ignore_robots,
+            quiet,
+        } => {
+            let opts = rusearch::refresh::RefreshOptions {
+                fetch: fetch::FetchOptions {
+                    user_agent: format!(
+                        "{user_agent}/{} (+https://github.com/ccc-claude-opus/rusearch)",
+                        rusearch::VERSION
+                    ),
+                    timeout: std::time::Duration::from_secs(timeout),
+                    ..Default::default()
+                },
+                agent: user_agent,
+                respect_robots: !ignore_robots,
+                delay: std::time::Duration::from_millis(delay_ms),
+                concurrency,
+            };
+            cmd_refresh(&files, &out, deleted.as_deref(), &opts, quiet)
+        }
         Cmd::Filter {
             config,
             files,
@@ -701,51 +783,246 @@ fn cmd_filter(flt: &DocFilter, files: &[PathBuf], out: &Path, verbose: bool) -> 
     Ok(())
 }
 
-fn cmd_index(
-    files: &[PathBuf],
-    out: &Path,
-    body: BodyMode,
-    grams: Grams,
+struct IndexArgs<'a> {
+    files: &'a [PathBuf],
+    out: &'a Path,
+    add: bool,
+    delete_file: Option<&'a Path>,
+    body: Option<BodyMode>,
+    grams: Option<Grams>,
     heap: usize,
     filter: Option<DocFilter>,
-) -> Result<()> {
-    if out.exists() {
-        let is_index = out.join("meta.json").exists();
+}
+
+/// 讀 id 清單：一行一個，空行和 `#` 開頭的略過。
+fn read_ids(path: &Path) -> Result<Vec<String>> {
+    let text =
+        std::fs::read_to_string(path).with_context(|| format!("讀不到 {}", path.display()))?;
+    Ok(text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(String::from)
+        .collect())
+}
+
+fn is_index_dir(p: &Path) -> bool {
+    p.join("meta.json").exists()
+}
+
+/// 開已有的索引來寫。
+fn open_writer(index: &Path, heap: usize) -> Result<Writer> {
+    if !is_index_dir(index) {
+        bail!("{} 不是索引目錄", index.display());
+    }
+    let idx = rusearch::tantivy::Index::open(tantivy_dir::mmap(index)?)?;
+    Writer::open_index(idx, heap)
+}
+
+fn cmd_index(a: IndexArgs) -> Result<()> {
+    let out = a.out;
+    if a.files.is_empty() && a.delete_file.is_none() {
+        bail!("要給文件 JSONL（或 --add --delete-file）");
+    }
+    if a.delete_file.is_some() && !a.add {
+        bail!("--delete-file 要配 --add（不加 --add 會整個重建）");
+    }
+    let adding = a.add && is_index_dir(out);
+    if !adding && out.exists() {
         let empty = std::fs::read_dir(out)?.next().is_none();
-        if !is_index && !empty {
+        if !is_index_dir(out) && !empty {
             bail!(
                 "{} 已經存在，而且不是索引目錄；為了安全不覆蓋",
                 out.display()
             );
         }
-        if is_index {
+        if is_index_dir(out) {
             std::fs::remove_dir_all(out)?;
         }
     }
-    std::fs::create_dir_all(out)?;
     let t0 = Instant::now();
-    let dir = tantivy_dir::mmap(out)?;
-    let mut w = Writer::create(dir, grams, body, heap)?;
+    let before = if adding {
+        Engine::open(out)?.num_docs()
+    } else {
+        0
+    };
+    let mut w = if adding {
+        let w = open_writer(out, a.heap)?;
+        if let Some(b) = a.body
+            && b != w.info.body
+        {
+            eprintln!(
+                "注意：索引的內文存法是 {}，--body 不改它",
+                w.info.body.name()
+            );
+        }
+        if let Some(g) = a.grams
+            && g != w.info.grams
+        {
+            eprintln!("注意：索引的 n 字切法是 {:?}，--grams 不改它", w.info.grams);
+        }
+        w
+    } else {
+        std::fs::create_dir_all(out)?;
+        Writer::create(
+            tantivy_dir::mmap(out)?,
+            a.grams.unwrap_or_default(),
+            a.body.unwrap_or_default(),
+            a.heap,
+        )?
+    };
+    if let Some(p) = a.delete_file {
+        for id in read_ids(p)? {
+            w.delete(&id);
+        }
+    }
     let mut skipped = 0usize;
-    each_doc(files, |d| {
-        if filter.as_ref().is_some_and(|f| !f.accepts(&d)) {
+    each_doc(a.files, |d| {
+        if a.filter.as_ref().is_some_and(|f| !f.accepts(&d)) {
             skipped += 1;
             return Ok(());
         }
         w.add(&d)
     })?;
-    if filter.is_some() {
+    if a.filter.is_some() {
         eprintln!("過濾掉 {skipped} 份");
     }
     w.commit()?;
-    w.merge_all()?;
-    let added = w.added;
+    if !adding {
+        w.merge_all()?;
+    }
+    let (added, deleted) = (w.added, w.deleted);
     w.finish()?;
+    let e = Engine::open(out)?;
+    if adding {
+        let s = e.stats()?;
+        eprintln!(
+            "加 {added} 份、要刪 {deleted} 個 id，文件 {before} → {}，{} 個分段，{:.2} 秒，索引 {}",
+            s.docs,
+            s.segments,
+            t0.elapsed().as_secs_f64(),
+            human_bytes(dir_bytes(out))
+        );
+    } else {
+        eprintln!(
+            "{} 份文件，{:.2} 秒，索引 {}",
+            e.num_docs(),
+            t0.elapsed().as_secs_f64(),
+            human_bytes(dir_bytes(out))
+        );
+    }
+    Ok(())
+}
+
+fn cmd_delete(index: &Path, mut ids: Vec<String>, file: Option<&Path>) -> Result<()> {
+    if let Some(f) = file {
+        ids.extend(read_ids(f)?);
+    }
+    if ids.is_empty() {
+        bail!("要給 id 或 --file");
+    }
+    let before = Engine::open(index)?.num_docs();
+    let mut w = open_writer(index, 64 << 20)?;
+    for id in &ids {
+        w.delete(id);
+    }
+    w.commit()?;
+    w.finish()?;
+    let after = Engine::open(index)?.num_docs();
     eprintln!(
-        "{} 份文件，{:.2} 秒，索引 {}",
-        added,
-        t0.elapsed().as_secs_f64(),
-        human_bytes(dir_bytes(out))
+        "刪了 {} 份（給了 {} 個 id），剩 {after} 份",
+        before - after,
+        ids.len()
+    );
+    Ok(())
+}
+
+fn cmd_compact(index: &Path) -> Result<()> {
+    let t0 = Instant::now();
+    let seg0 = Engine::open(index)?.stats()?.segments;
+    let size0 = dir_bytes(index);
+    let mut w = open_writer(index, 64 << 20)?;
+    w.merge_all()?;
+    w.finish()?;
+    // 合併後舊分段的檔案由 Tantivy 清掉
+    let idx = rusearch::tantivy::Index::open(tantivy_dir::mmap(index)?)?;
+    let gc: rusearch::tantivy::IndexWriter = idx.writer_with_num_threads(1, 20 << 20)?;
+    gc.garbage_collect_files().wait()?;
+    drop(gc);
+    let s = Engine::open(index)?.stats()?;
+    eprintln!(
+        "分段 {seg0} → {}，{} → {}，{:.2} 秒",
+        s.segments,
+        human_bytes(size0),
+        human_bytes(dir_bytes(index)),
+        t0.elapsed().as_secs_f64()
+    );
+    Ok(())
+}
+
+fn cmd_refresh(
+    files: &[PathBuf],
+    out: &Path,
+    deleted: Option<&Path>,
+    opts: &rusearch::refresh::RefreshOptions,
+    quiet: bool,
+) -> Result<()> {
+    use rusearch::refresh::{Outcome, refresh};
+    use std::io::Write;
+    let mut docs = Vec::new();
+    each_doc(files, |d| {
+        docs.push(d);
+        Ok(())
+    })?;
+    let docs = rusearch::doc::dedup_last(docs);
+    let total = docs.len();
+    let mut w = std::io::BufWriter::new(
+        std::fs::File::create(out).with_context(|| format!("寫不了 {}", out.display()))?,
+    );
+    let mut gone: Vec<String> = Vec::new();
+    let t0 = Instant::now();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    let counts = rt.block_on(refresh(docs, opts, &mut |d, o| {
+        match o {
+            Outcome::Changed(n) => writeln!(w, "{}", n.to_json_line())?,
+            Outcome::Moved(n) => {
+                writeln!(w, "{}", n.to_json_line())?;
+                gone.push(d.id.clone());
+            }
+            Outcome::Gone(_) => gone.push(d.id.clone()),
+            _ => {}
+        }
+        if !quiet && *o != Outcome::Skipped {
+            let why = match o {
+                Outcome::Gone(r) | Outcome::Error(r) => format!("（{r}）"),
+                Outcome::Moved(n) => format!(" → {}", n.id),
+                _ => String::new(),
+            };
+            eprintln!("{}{why}：{}", o.label(), d.id);
+        }
+        Ok(())
+    }))?;
+    w.flush()?;
+    gone.sort();
+    if let Some(p) = deleted {
+        let mut text = gone.join("\n");
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        std::fs::write(p, text).with_context(|| format!("寫不了 {}", p.display()))?;
+    } else if !gone.is_empty() {
+        eprintln!(
+            "有 {} 頁不見了，用 --deleted 檔案 存下來給 index --delete-file",
+            gone.len()
+        );
+    }
+    let parts: Vec<String> = counts.0.iter().map(|(k, v)| format!("{k} {v}")).collect();
+    eprintln!(
+        "{total} 頁：{}，{:.1} 秒",
+        parts.join("、"),
+        t0.elapsed().as_secs_f64()
     );
     Ok(())
 }
