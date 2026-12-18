@@ -166,10 +166,11 @@ pub fn snippet(body: &str, pieces: &[QPiece], max_chars: usize) -> String {
     let mut merged: Vec<(usize, usize)> = Vec::new();
     for (s, e) in marks {
         if let Some(last) = merged.last_mut()
-            && s <= last.1 {
-                last.1 = last.1.max(e);
-                continue;
-            }
+            && s <= last.1
+        {
+            last.1 = last.1.max(e);
+            continue;
+        }
         merged.push((s, e));
     }
 

@@ -1,5 +1,18 @@
 # 變更紀錄
 
+## v0.7 — GitHub 轉接器
+- `rusearch github 設定檔.json -o 輸出.jsonl [--state 狀態檔] [--max-repos N] [--query 查詢] [--since 日期] [--quiet]`。
+- 設定檔欄位同 leansearch（`query`、`createdFrom`、`createdTo`、`maxRepos`、`fetchReadme`、`readmeNames`、`readmeMaxChars`、
+  `detectLean`、`skipForks`、`skipArchived`、`searchDelayMs`、`rawDelayMs`、`concurrency`、`tokenEnv`、`filter`），
+  加上 `apiBase`、`rawBase`、`maxRetries`、`maxPerQuery`（測試用）；拼錯欄位會報錯。
+- 超過 1000 筆時把建立日期對半切；一頁的 README 同時抓（`concurrency`），收滿 `maxRepos` 就停，下次從同一頁接著。
+- 限速：`Retry-After`、`x-ratelimit-remaining: 0` 等到 reset（最多 15 分鐘），伺服器錯誤指數退避；
+  搜尋失敗時先存狀態再結束。沒有 token 時搜尋間隔改成 6.5 秒。token 只送給 API，不送給 raw。
+- 狀態檔格式同 leansearch（`ranges`、`current`、`seen`、計數）。
+- 測試用本機假 API：日期切段、fork 略過、限速重試、Lean 3/4 判斷、收滿後接著跑。
+  實際對 GitHub 跑 `language:Lean`（沒有 token）收 3 個 Lean 4 repo 正常。
+- 範例：`config/github-lean.json`、`config/github-lean4.json`。
+
 ## v0.6 — 過濾條件
 - 條件欄位同 leansearch：`minChars`、`maxChars`、`mustContainAny`、`mustContainAll`、`mustNotContain`、`include`、
   `exclude`、`languages`、`tagsAny`、`meta`、`metaMin`；拼錯欄位會報錯。

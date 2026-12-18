@@ -108,7 +108,12 @@ fn extract_then_index() {
     let jsonl = dir.path().join("d.jsonl");
     std::fs::write(&jsonl, format!("{doc}\n")).unwrap();
     let idx = dir.path().join("idx");
-    run(&["index", jsonl.to_str().unwrap(), "-o", idx.to_str().unwrap()]);
+    run(&[
+        "index",
+        jsonl.to_str().unwrap(),
+        "-o",
+        idx.to_str().unwrap(),
+    ]);
     let out = run(&["search", "-i", idx.to_str().unwrap(), "--json", "雨"]);
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["hits"][0]["id"], "https://ex.jp/w/a.html");
@@ -149,7 +154,12 @@ fn filter_and_index_filter() {
     let kept = std::fs::read_to_string(p("kept.jsonl")).unwrap();
     let ids: Vec<String> = kept
         .lines()
-        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["id"].as_str().unwrap().to_string())
+        .map(|l| {
+            serde_json::from_str::<serde_json::Value>(l).unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
         .collect();
     assert_eq!(ids, ["1", "4"]);
 

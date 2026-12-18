@@ -132,14 +132,18 @@ impl Fetcher {
         if let Some(n) = resp.content_length()
             && n as usize > self.opts.max_bytes
         {
-            r.error = Some(format!("檔案太大：{n} 位元組，上限 {}", self.opts.max_bytes));
+            r.error = Some(format!(
+                "檔案太大：{n} 位元組，上限 {}",
+                self.opts.max_bytes
+            ));
             return r;
         }
         loop {
             match resp.chunk().await {
                 Ok(Some(c)) => {
                     if r.body.len() + c.len() > self.opts.max_bytes {
-                        r.error = Some(format!("檔案太大：超過上限 {} 位元組", self.opts.max_bytes));
+                        r.error =
+                            Some(format!("檔案太大：超過上限 {} 位元組", self.opts.max_bytes));
                         r.body.clear();
                         return r;
                     }
@@ -218,7 +222,11 @@ fn percent_decode(s: &str) -> String {
 
 /// 依副檔名猜內容型別（給 file:// 用）。
 pub fn guess_content_type(url: &str) -> &'static str {
-    let path = url.split(['?', '#']).next().unwrap_or("").to_ascii_lowercase();
+    let path = url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
     if path.ends_with(".html") || path.ends_with(".htm") || path.ends_with('/') {
         "text/html"
     } else if path.ends_with(".md") || path.ends_with(".markdown") {
@@ -237,7 +245,9 @@ pub fn is_html_type(ct: &str) -> bool {
 
 pub fn is_text_type(ct: &str) -> bool {
     let ct = ct.trim_start().to_ascii_lowercase();
-    ct.starts_with("text/plain") || ct.starts_with("text/markdown") || ct.starts_with("text/x-markdown")
+    ct.starts_with("text/plain")
+        || ct.starts_with("text/markdown")
+        || ct.starts_with("text/x-markdown")
 }
 
 /// 從 Content-Type 取 charset。
@@ -282,13 +292,11 @@ pub fn decode_body(body: &[u8], content_type: &str) -> String {
     if let Some((enc, bom)) = encoding_rs::Encoding::for_bom(body) {
         return enc.decode_without_bom_handling(&body[bom..]).0.into_owned();
     }
-    let label = charset_of(content_type)
-        .map(|s| s.to_string())
-        .or_else(|| {
-            (is_html_type(content_type) || content_type.is_empty())
-                .then(|| sniff_meta_charset(body))
-                .flatten()
-        });
+    let label = charset_of(content_type).map(|s| s.to_string()).or_else(|| {
+        (is_html_type(content_type) || content_type.is_empty())
+            .then(|| sniff_meta_charset(body))
+            .flatten()
+    });
     let enc = label
         .and_then(|l| encoding_rs::Encoding::for_label(l.as_bytes()))
         .unwrap_or(encoding_rs::UTF_8);
@@ -477,7 +485,11 @@ mod tests {
         let urls: Vec<_> = ls.iter().map(|l| l.url.as_str()).collect();
         assert_eq!(
             urls,
-            ["https://h.org/dir/doc/a.md", "https://x.org/b", "https://y.org/c"]
+            [
+                "https://h.org/dir/doc/a.md",
+                "https://x.org/b",
+                "https://y.org/c"
+            ]
         );
         assert_eq!(ls[0].text, "說明");
     }

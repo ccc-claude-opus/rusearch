@@ -301,7 +301,9 @@ pub async fn crawl(cfg: &CrawlConfig, env: CrawlEnv<'_>, st: CrawlState) -> Resu
                 if r.disallow_all {
                     (env.log)(&format!(
                         "robots.txt 讀不到（{}），不爬 {origin}",
-                        resp.error.clone().unwrap_or_else(|| format!("HTTP {}", resp.status))
+                        resp.error
+                            .clone()
+                            .unwrap_or_else(|| format!("HTTP {}", resp.status))
                     ));
                 }
                 let h = hosts.entry(origin).or_default();

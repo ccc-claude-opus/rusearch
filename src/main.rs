@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
-use rusearch::doc::{for_each_doc, read_jsonl};
 use rusearch::doc::Doc;
+use rusearch::doc::{for_each_doc, read_jsonl};
 use rusearch::fetch;
 use rusearch::filter::DocFilter;
 use rusearch::render::{self, ResultsView};
@@ -111,6 +111,27 @@ enum Cmd {
         #[arg(long)]
         concurrency: Option<usize>,
         /// 不印每頁的訊息
+        #[arg(long)]
+        quiet: bool,
+    },
+    /// 用 GitHub 搜尋 API 收 repo（README、topics、星數），文件附加到 JSONL
+    Github {
+        /// GitHub 設定檔（JSON）
+        config: PathBuf,
+        #[arg(short = 'o', long = "out")]
+        out: PathBuf,
+        /// 狀態檔：有的話接著做，每頁存一次
+        #[arg(long)]
+        state: Option<PathBuf>,
+        /// 蓋過設定檔的 maxRepos
+        #[arg(long)]
+        max_repos: Option<usize>,
+        /// 蓋過設定檔的 query
+        #[arg(long)]
+        query: Option<String>,
+        /// 只收這天（YYYY-MM-DD）以後有 push 的 repo
+        #[arg(long)]
+        since: Option<String>,
         #[arg(long)]
         quiet: bool,
     },
@@ -275,7 +296,31 @@ fn run(cli: Cli) -> Result<()> {
             max_pages,
             concurrency,
             quiet,
-        } => cmd_crawl(&config, &out, state.as_deref(), max_pages, concurrency, quiet),
+        } => cmd_crawl(
+            &config,
+            &out,
+            state.as_deref(),
+            max_pages,
+            concurrency,
+            quiet,
+        ),
+        Cmd::Github {
+            config,
+            out,
+            state,
+            max_repos,
+            query,
+            since,
+            quiet,
+        } => cmd_github(
+            &config,
+            &out,
+            state.as_deref(),
+            max_repos,
+            query,
+            since,
+            quiet,
+        ),
         Cmd::Extract {
             file,
             base,
@@ -408,7 +453,9 @@ fn cmd_crawl(
         checkpoint_every: 20,
         checkpoint: &mut checkpoint,
     };
-    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
     let st = rt.block_on(crawl(&cfg, env, st))?;
     eprintln!(
         "抓了 {} 頁，收錄 {} 份，佇列還有 {} 個，{:.1} 秒",
@@ -416,6 +463,115 @@ fn cmd_crawl(
         st.emitted,
         st.queue.len(),
         t0.elapsed().as_secs_f64()
+    );
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cmd_github(
+    config: &Path,
+    out: &Path,
+    state: Option<&Path>,
+    max_repos: Option<usize>,
+    query: Option<String>,
+    since: Option<String>,
+    quiet: bool,
+) -> Result<()> {
+    use rusearch::github::{GhConfig, GhEnv, GhState, api_headers, run_github, since_query};
+    use std::io::Write;
+    let text = std::fs::read_to_string(config)
+        .with_context(|| format!("讀不到設定檔 {}", config.display()))?;
+    let mut cfg =
+        GhConfig::from_json(&text).with_context(|| format!("設定檔 {} 有誤", config.display()))?;
+    if let Some(n) = max_repos {
+        cfg.max_repos = n;
+    }
+    if let Some(q) = query {
+        cfg.query = q;
+    }
+    if let Some(d) = since {
+        if rusearch::util::parse_date(&d).is_none() || d.len() != 10 {
+            bail!("--since 要是日期（YYYY-MM-DD），收到 {d}");
+        }
+        cfg.query = since_query(&cfg.query, &d);
+    }
+    let flt = match &cfg.filter {
+        Some(v) => DocFilter::from_value(v).context("設定檔的 filter 有誤")?,
+        None => DocFilter::default(),
+    };
+    let (lo, hi) = cfg.range();
+    let mut st = GhState::init(lo, hi);
+    if let Some(sp) = state
+        && sp.exists()
+    {
+        st = serde_json::from_str(&std::fs::read_to_string(sp)?)
+            .with_context(|| format!("狀態檔 {} 有誤", sp.display()))?;
+        eprintln!(
+            "接續：已收 {} 個 repo，還有 {} 段日期範圍",
+            st.emitted,
+            st.ranges.len()
+        );
+    }
+    let token = std::env::var(&cfg.token_env).ok();
+    let (headers, has_token) = api_headers(token.as_deref());
+    if !has_token {
+        eprintln!(
+            "沒有 {}：搜尋每分鐘只能 10 次，間隔改成 6.5 秒",
+            cfg.token_env
+        );
+        cfg.search_delay_ms = cfg.search_delay_ms.max(6500);
+    }
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(out)
+        .with_context(|| format!("寫不了 {}", out.display()))?;
+    let mut w = std::io::BufWriter::new(f);
+    let t0 = Instant::now();
+    let mut emit = |d: &Doc| -> Result<()> {
+        writeln!(w, "{}", d.to_json_line())?;
+        w.flush()?;
+        if !quiet {
+            eprintln!("收錄：{}", d.title);
+        }
+        Ok(())
+    };
+    let accept = |d: &Doc| flt.check(d);
+    let mut log = |m: &str| {
+        if !quiet {
+            eprintln!("{m}");
+        }
+    };
+    let mut checkpoint = |s: &GhState| -> Result<()> {
+        if let Some(sp) = state {
+            let tmp = sp.with_extension("tmp");
+            std::fs::write(&tmp, serde_json::to_string(s)? + "\n")?;
+            std::fs::rename(&tmp, sp)?;
+        }
+        Ok(())
+    };
+    let env = GhEnv {
+        emit: &mut emit,
+        accept: &accept,
+        log: &mut log,
+        checkpoint: &mut checkpoint,
+        api_headers: headers,
+    };
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    let st = rt.block_on(run_github(&cfg, env, st))?;
+    eprintln!(
+        "搜尋 {} 次，收 {} 個 repo，略過 {} 個，{:.1} 秒{}",
+        st.searches,
+        st.emitted,
+        st.skipped,
+        t0.elapsed().as_secs_f64(),
+        if st.done() {
+            ""
+        } else {
+            "（還沒做完，用同一個 --state 接著）"
+        }
     );
     Ok(())
 }

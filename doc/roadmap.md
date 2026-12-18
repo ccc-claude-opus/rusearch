@@ -92,7 +92,7 @@ v0.2 自己寫的引擎和它用同一個分詞器比較（8.2 萬份中文文�
 - `minChars`、`maxChars`、`mustContainAny`、`mustContainAll`、`mustNotContain`、`include`、`exclude`、`languages`、`tagsAny`、`meta`、`metaMin`。
 - 用在爬蟲的 `filter`、`filter` 指令、`index --filter`。
 
-### v0.7 GitHub 轉接器
+### v0.7 GitHub 轉接器 ✅
 - 搜尋 API 列 repo，超過 1000 筆時把建立日期對半切；README、`lean-toolchain` 從 raw.githubusercontent.com 抓。
 - `GITHUB_TOKEN`、限速時等待重試、`--state`、`--since`；輸出同 leansearch（`github:owner/name`、meta 有 stars、license…）。
 

@@ -1,0 +1,7 @@
+{
+  "query": "language:Lean stars:>=1",
+  "detectLean": true,
+  "filter": {
+    "meta": {"lean": "4"}
+  }
+}

@@ -88,15 +88,25 @@ impl Robots {
         }
         let specific: Vec<&Group> = groups
             .iter()
-            .filter(|g| g.agents.iter().any(|a| a != "*" && !a.is_empty() && agent.contains(a.as_str())))
+            .filter(|g| {
+                g.agents
+                    .iter()
+                    .any(|a| a != "*" && !a.is_empty() && agent.contains(a.as_str()))
+            })
             .collect();
         let chosen: Vec<&Group> = if specific.is_empty() {
-            groups.iter().filter(|g| g.agents.iter().any(|a| a == "*")).collect()
+            groups
+                .iter()
+                .filter(|g| g.agents.iter().any(|a| a == "*"))
+                .collect()
         } else {
             specific
         };
         Robots {
-            rules: chosen.iter().flat_map(|g| g.rules.iter().cloned()).collect(),
+            rules: chosen
+                .iter()
+                .flat_map(|g| g.rules.iter().cloned())
+                .collect(),
             crawl_delay_secs: chosen.iter().rev().find_map(|g| g.delay),
             disallow_all: false,
         }

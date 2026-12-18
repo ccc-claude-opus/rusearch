@@ -8,6 +8,7 @@ pub use rusearch_core::*;
 pub mod crawl;
 pub mod fetch;
 pub mod filter;
+pub mod github;
 pub mod glob;
 pub mod html;
 pub mod robots;

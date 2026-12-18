@@ -68,7 +68,11 @@ async fn serve() -> String {
                         &[("content-type", "text/markdown; charset=utf-8")],
                         "# 說明\n\n見 [首頁](/big5)。".as_bytes(),
                     ),
-                    "/big" => reply("200 OK", &[("content-type", "text/html")], &vec![b'x'; 5000]),
+                    "/big" => reply(
+                        "200 OK",
+                        &[("content-type", "text/html")],
+                        &vec![b'x'; 5000],
+                    ),
                     "/slow" => {
                         tokio::time::sleep(Duration::from_secs(3)).await;
                         reply("200 OK", &[("content-type", "text/html")], b"late")
@@ -178,7 +182,10 @@ async fn file_urls() {
     assert!(r.ok(), "{r:?}");
     assert_eq!(response_to_page(&r).unwrap().doc.title, "本機");
     let r = fetcher(1 << 20, 5)
-        .fetch(&format!("file://{}/nothing.html", dir.path().display()), &[])
+        .fetch(
+            &format!("file://{}/nothing.html", dir.path().display()),
+            &[],
+        )
         .await;
     assert!(r.error.is_some());
 }

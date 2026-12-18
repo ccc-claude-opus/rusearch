@@ -108,7 +108,9 @@ impl DocFilter {
             if !lang.is_empty()
                 && !self.languages.iter().any(|l| {
                     let l = l.to_lowercase();
-                    lang == l || lang.starts_with(&format!("{l}-")) || lang.starts_with(&format!("{l}_"))
+                    lang == l
+                        || lang.starts_with(&format!("{l}-"))
+                        || lang.starts_with(&format!("{l}_"))
                 })
             {
                 return Some(format!("語言不符（{lang}）"));
@@ -228,7 +230,11 @@ mod tests {
 
     #[test]
     fn words_and_cjk_runs() {
-        let d = doc("https://a.org/x", "Lean4 定理證明", "用 leanprover 寫的搜尋。引擎 ＬＥＡＮ");
+        let d = doc(
+            "https://a.org/x",
+            "Lean4 定理證明",
+            "用 leanprover 寫的搜尋。引擎 ＬＥＡＮ",
+        );
         let any = |w: &str| f(json!({"mustContainAny": [w]})).accepts(&d);
         assert!(any("lean"));
         assert!(any("LEAN4"));
@@ -247,8 +253,18 @@ mod tests {
     #[test]
     fn urls_lengths_langs() {
         let mut d = doc("https://github.com/a/b/issues/1", "t", "0123456789");
-        assert!(f(json!({"minChars": 20})).check(&d).unwrap().starts_with("太短"));
-        assert!(f(json!({"maxChars": 5})).check(&d).unwrap().starts_with("太長"));
+        assert!(
+            f(json!({"minChars": 20}))
+                .check(&d)
+                .unwrap()
+                .starts_with("太短")
+        );
+        assert!(
+            f(json!({"maxChars": 5}))
+                .check(&d)
+                .unwrap()
+                .starts_with("太長")
+        );
         assert!(!f(json!({"exclude": ["*/issues/*"]})).accepts(&d));
         assert!(f(json!({"include": ["https://github.com/*"]})).accepts(&d));
         let langs = f(json!({"languages": ["zh", "en"]}));
@@ -281,7 +297,12 @@ mod tests {
 
     #[test]
     fn config_files() {
-        assert!(DocFilter::from_config_json(r#"{"minChars": 3}"#).unwrap().min_chars == 3);
+        assert!(
+            DocFilter::from_config_json(r#"{"minChars": 3}"#)
+                .unwrap()
+                .min_chars
+                == 3
+        );
         let c = r#"{"seeds": ["https://a.org/"], "filter": {"tagsAny": ["x"]}}"#;
         assert_eq!(DocFilter::from_config_json(c).unwrap().tags_any, ["x"]);
         assert!(DocFilter::from_config_json(r#"{"seeds": ["https://a.org/"]}"#).is_err());

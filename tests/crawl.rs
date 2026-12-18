@@ -36,9 +36,18 @@ async fn serve(root: PathBuf) -> (String, Hits) {
                 let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
                 hits.lock().unwrap().push((path.clone(), Instant::now()));
                 let (status, ct, body, extra) = if path == "/old" {
-                    ("301 Moved", "text/plain", Vec::new(), "location: /a.html\r\n")
+                    (
+                        "301 Moved",
+                        "text/plain",
+                        Vec::new(),
+                        "location: /a.html\r\n",
+                    )
                 } else {
-                    let rel = if path == "/" { "index.html" } else { &path[1..] };
+                    let rel = if path == "/" {
+                        "index.html"
+                    } else {
+                        &path[1..]
+                    };
                     match std::fs::read(root.join(rel)) {
                         Ok(b) => {
                             let ct = if rel.ends_with(".txt") {
@@ -221,12 +230,18 @@ fn paths_any(docs: &[Doc]) -> Vec<String> {
 #[tokio::test]
 async fn filter_drops_pages_but_follows_links() {
     let (base, hits) = serve(site()).await;
-    let cfg = config(&base, r#", "filter": {"mustContainAny": ["搜尋引擎", "depth"]}"#);
+    let cfg = config(
+        &base,
+        r#", "filter": {"mustContainAny": ["搜尋引擎", "depth"]}"#,
+    );
     let flt = rusearch::filter::DocFilter::from_value(cfg.filter.as_ref().unwrap()).unwrap();
     let accept = move |d: &Doc| flt.check(d);
     let (docs, logs, _, _) = run_with(&cfg, CrawlState::init(&cfg), 0, &accept).await;
     assert_eq!(paths(&base, &docs), ["/b.html"]);
-    assert!(logs.iter().any(|l| l.starts_with("過濾掉（沒有出現任何必要的詞）")));
+    assert!(
+        logs.iter()
+            .any(|l| l.starts_with("過濾掉（沒有出現任何必要的詞）"))
+    );
     // 首頁不收，但它連到的 a、a 連到的 c 照樣抓
     let fetched: Vec<String> = hits.lock().unwrap().iter().map(|h| h.0.clone()).collect();
     assert!(fetched.contains(&"/c.html".to_string()));

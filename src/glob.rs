@@ -39,7 +39,10 @@ mod tests {
     fn globs() {
         assert!(glob_match("*.pdf", "https://a.org/x.pdf"));
         assert!(!glob_match("*.pdf", "https://a.org/x.pdf?y"));
-        assert!(glob_match("https://github.com/*/*", "https://github.com/a/b"));
+        assert!(glob_match(
+            "https://github.com/*/*",
+            "https://github.com/a/b"
+        ));
         assert!(glob_match("*.lean-lang.org", "www.lean-lang.org"));
         assert!(!glob_match("*.lean-lang.org", "lean-lang.org"));
         assert!(glob_match("a?c", "abc"));

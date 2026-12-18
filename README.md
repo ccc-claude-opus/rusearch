@@ -93,6 +93,37 @@ rusearch index pages.jsonl -o idx
 - 有 `--state` 時每 20 頁存一次狀態（進行中的網址也記下來），中斷後再跑同一個指令接著爬，輸出附加到同一個檔案。
 - `<meta name=robots>` 的 noindex 不收、nofollow 不跟連結；轉址後的網址也要符合條件。
 
+### GitHub repo
+
+用 GitHub 搜尋 API 列出 repo，再從 raw.githubusercontent.com 抓 README（同時抓好幾個），輸出 JSONL：
+
+```sh
+export GITHUB_TOKEN=...                       # 可省略，但沒有時搜尋每分鐘只能 10 次
+rusearch github config/github-lean.json -o repos.jsonl --state gh.state --max-repos 500
+rusearch github config/github-lean.json -o repos.jsonl --state gh2.state --since 2026-12-01   # 只看最近更新的
+rusearch index repos.jsonl -o idx
+```
+
+一個查詢最多只拿得到 1000 筆，所以超過時把建立日期對半切，直到每段都在 1000 筆以內。
+中途停掉（Ctrl-C、被限速太久）可以用同一個 `--state` 接著跑。
+
+| 欄位 | 預設 | 意思 |
+|---|---|---|
+| `query` | （必填） | GitHub 搜尋語法，例如 `language:Lean stars:>=1` |
+| `createdFrom` / `createdTo` | 2008-01-01 / 今天 | 建立日期範圍 |
+| `maxRepos` | 1000000 | 最多收幾個 |
+| `fetchReadme` / `readmeNames` / `readmeMaxChars` | true / README.md… / 100000 | README |
+| `detectLean` | false | 看 `lean-toolchain`、`leanpkg.toml`，`meta.lean` 記 4 或 3 |
+| `skipForks` / `skipArchived` | true / false | 略過 fork、封存的 repo |
+| `searchDelayMs` / `rawDelayMs` | 2100 / 50 | 請求間隔（沒有 token 時搜尋間隔自動改成 6.5 秒） |
+| `concurrency` | 4 | 同時抓幾個 README |
+| `tokenEnv` | `GITHUB_TOKEN` | 從哪個環境變數讀 token（token 只送給 API） |
+| `filter` | | 過濾條件，例如 `{"meta": {"lean": "4"}}` 只收 Lean 4 |
+
+被限速時看 `Retry-After`、`x-ratelimit-reset` 等待後重試，伺服器錯誤用指數退避，最多 8 次。
+每個 repo 的文件：id `github:owner/name`，內文是描述加 README，標籤是 topics 和語言，
+`meta` 有 `stars`、`forks`、`language`、`license`、`createdAt`、`pushedAt`、`lean`、`toolchain` 等。
+
 ### 過濾條件
 
 爬的時候（設定檔的 `filter`）、事後（`filter` 指令）或建索引時（`index --filter`）都能用同一份條件：
@@ -138,6 +169,7 @@ node scripts/wasm-smoke.mjs target/wasm32-unknown-unknown/wasm/rusearch_wasm.was
 | `src/fetch.rs` | 抓網頁（reqwest）、編碼判斷、回應轉文件 |
 | `src/crawl.rs`、`src/robots.rs`、`src/glob.rs` | 爬蟲、robots.txt、網址樣式 |
 | `src/filter.rs` | 過濾條件 |
+| `src/github.rs` | GitHub 轉接器 |
 | `src/html.rs`、`src/urlx.rs`、`src/util.rs` | HTML 轉文字、URL 正規化、日期等工具 |
 
 ## 授權

@@ -1,0 +1,7 @@
+{
+  "query": "language:Lean",
+  "detectLean": true,
+  "skipForks": true,
+  "concurrency": 4,
+  "readmeMaxChars": 100000
+}
