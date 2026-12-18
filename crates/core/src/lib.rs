@@ -6,15 +6,17 @@
 pub mod analyzer;
 pub mod doc;
 pub mod engine;
+pub mod glob;
 pub mod pack;
 pub mod query;
+pub mod rank;
 pub mod render;
 pub mod schema;
 pub mod snippet;
 pub mod tokenize;
 pub mod writer;
 
-pub use engine::{Engine, SearchOptions};
+pub use engine::{Engine, SearchOptions, parse_boost};
 pub use query::{MatchMode, Query};
 pub use schema::BodyMode;
 pub use tokenize::Grams;

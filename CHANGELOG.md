@@ -1,5 +1,15 @@
 # 變更紀錄
 
+## v0.9 — 查詢語法與排名
+- 查詢語法：`OR`／`|`、`+詞`、`-詞`、片語（`""`、`“”`、`「」`、`『』`）、`title:`、`tag:`、`site:`、
+  meta 條件（`stars:>=100`、`license:apache*`、`archived:true`）；索引裡沒有的 meta 欄位名當一般文字。
+- `--boost 欄位[=權重]`（CLI、wasm 的 `boost`）：分數 × (1 + 權重 × log10(1 + 值))。
+- 重排：前 100 筆依片語相連（×1.3）、詞的距離（最多 ×1.3）調整分數；分頁在重排之後。
+- 索引格式 `rusearch-tantivy-2`：新增 `tagk`（整個標籤）、`metaf`（meta 的 JSON fast field：數字、布林、
+  100 字以內的字串）。舊索引要重建。
+- `tokenize --query` 印出解析後的查詢；`glob` 搬到 rusearch-core（wasm 也能用 `*` `?`）。
+- 測試：每種語法、欄位、meta 比較、boost 換位、重排與分頁一致；wasm 用 Node 跑過語法查詢。
+
 ## v0.8 — 增量更新
 - `rusearch index 文件… -o 索引 --add [--delete-file 清單]`：加進已有的索引，同 id 取代；索引不存在時新建。
   先刪清單裡的 id 再加文件。`--add` 沿用索引原本的內文存法、n 字切法。

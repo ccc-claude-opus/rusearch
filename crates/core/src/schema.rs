@@ -23,7 +23,7 @@ use tantivy::schema::{
 };
 
 /// 這個版本寫出的索引格式。
-pub const FORMAT: &str = "rusearch-tantivy-1";
+pub const FORMAT: &str = "rusearch-tantivy-2";
 
 /// 排名權重：標題、標籤、內文。
 pub const BOOST: [f32; 3] = [3.0, 2.0, 1.0];
@@ -109,9 +109,13 @@ pub struct Fields {
     pub title: Field,
     pub tags: Field,
     pub tag: Field,
+    /// 正規化（小寫）後的標籤，給 `tag:` 查詢
+    pub tagk: Field,
     pub body: Field,
     pub text: Field,
     pub meta: Field,
+    /// meta 的短值（數字、布林、100 字以內的字串，字串轉小寫），快速欄位，給條件和 `--boost`
+    pub metaf: Field,
 }
 
 impl Fields {
@@ -132,9 +136,11 @@ impl Fields {
             title: f("title")?,
             tags: f("tags")?,
             tag: f("tag")?,
+            tagk: f("tagk")?,
             body: f("body")?,
             text: f("text")?,
             meta: f("meta")?,
+            metaf: f("metaf")?,
         })
     }
 }
@@ -152,11 +158,16 @@ pub fn build_schema() -> Schema {
     sb.add_text_field("title", indexed.clone().set_stored());
     sb.add_text_field("tags", indexed.clone());
     sb.add_text_field("tag", STRING | STORED);
+    sb.add_text_field("tagk", STRING);
     sb.add_text_field("body", indexed);
     sb.add_text_field("text", STORED);
     sb.add_json_field("meta", JsonObjectOptions::default().set_stored());
+    sb.add_json_field("metaf", JsonObjectOptions::default().set_fast("raw"));
     sb.build()
 }
+
+/// meta 欄位的值放進快速欄位時的長度上限（字元）。
+pub const META_FAST_MAX_CHARS: usize = 100;
 
 /// 網址的主機（小寫、去掉 `www.` 和埠）。
 pub fn site_of(url: &str) -> Option<String> {

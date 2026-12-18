@@ -9,7 +9,6 @@ pub mod crawl;
 pub mod fetch;
 pub mod filter;
 pub mod github;
-pub mod glob;
 pub mod html;
 pub mod refresh;
 pub mod robots;

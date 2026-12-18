@@ -223,11 +223,12 @@ struct SearchArgs {
     offset: usize,
     json: bool,
     mode: MatchMode,
+    boost: Vec<(String, f32)>,
     /// 沒有 -i 時第一個是文件 JSONL，其餘是查詢
     args: Vec<String>,
 }
 
-const SEARCH_HELP: &str = "用法：rusearch search [-i 索引目錄 | 文件.jsonl] [選項] 查詢…
+const SEARCH_HELP: &str = r#"用法：rusearch search [-i 索引目錄 | 文件.jsonl] [選項] 查詢…
 選項：
   -i 目錄        索引目錄（沒有時第一個參數是文件 JSONL）
   -n 筆數        回傳幾筆（預設 10）
@@ -235,7 +236,17 @@ const SEARCH_HELP: &str = "用法：rusearch search [-i 索引目錄 | 文件.js
   --json         輸出 JSON
   --and          每個詞都要有，不放寬
   --or           有任一個詞就算
-  --             之後都當查詢";
+  --boost 欄位[=權重]  meta 數字欄位加權（分數 × (1 + 權重 × log10(1 + 值))），可以多次
+  --             之後都當查詢
+
+查詢語法：
+  a b            每個詞都要有（找不到時放寬成任一個）
+  a OR b         有一個就好
+  +a -b          一定要有 / 有就不要
+  "a b"          片語（-"a b" 不要這個片語）
+  title:a        詞在標題      tag:a     有這個標籤      site:a.org   網址主機
+  stars:>=100    meta 數字比較（> >= < <= =）
+  lean:4  license:apache*   meta 字串（不分大小寫，可用 * ?）"#;
 
 fn parse_search(raw: Vec<String>) -> Result<SearchArgs> {
     let mut a = SearchArgs {
@@ -264,6 +275,7 @@ fn parse_search(raw: Vec<String>) -> Result<SearchArgs> {
             "-n" => a.n = val("-n")?.parse()?,
             "--offset" => a.offset = val("--offset")?.parse()?,
             "--json" => a.json = true,
+            "--boost" => a.boost.extend(rusearch::parse_boost(&val("--boost")?)?),
             "--and" => and = true,
             "--or" => or = true,
             _ if x.starts_with("--") => bail!("不認得的選項 {x}\n{SEARCH_HELP}"),
@@ -428,9 +440,7 @@ fn run(cli: Cli) -> Result<()> {
             let t = text.join(" ");
             let g = parse_grams(&grams)?;
             if query {
-                let q = Query::parse(&t, g);
-                let cl: Vec<String> = q.clauses.iter().map(|c| c.show()).collect();
-                println!("{}", cl.join(" | "));
+                println!("{}", Query::parse(&t, g).show());
             } else {
                 println!("{}", tokenize(&t, g).join(" | "));
             }
@@ -697,6 +707,8 @@ fn cmd_search(a: SearchArgs) -> Result<()> {
         n: a.n,
         offset: a.offset,
         mode: a.mode,
+        boost: a.boost,
+        ..Default::default()
     };
     let (engine, query) = if let Some(dir) = &a.index {
         (Engine::open(dir)?, a.args.join(" "))

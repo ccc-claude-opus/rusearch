@@ -100,7 +100,7 @@ v0.2 自己寫的引擎和它用同一個分詞器比較（8.2 萬份中文文�
 - `index --add`（同 id 取代）、`delete`、`compact`（合併分段）。
 - `refresh`：用 ETag / Last-Modified 重新檢查爬過的頁面。
 
-### v0.9 查詢語法與排名
+### v0.9 查詢語法與排名 ✅
 - `OR`、`+詞`、`-詞`、`"片語"`、`title:`、`tag:`、`site:`、meta 條件（`stars:>=100`、`license:apache*`）、`--boost 欄位=權重`。
 - meta 改成可查的 JSON 欄（fast field）。
 

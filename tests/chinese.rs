@@ -30,6 +30,7 @@ fn ids(e: &Engine, q: &str, mode: MatchMode) -> Vec<String> {
         n: 100,
         offset: 0,
         mode,
+        ..Default::default()
     };
     let mut v: Vec<String> = e
         .search(q, &opts)

@@ -2,7 +2,8 @@
 
 use crate::analyzer;
 use crate::doc::Doc;
-use crate::query::{MatchMode, Query};
+use crate::query::{MatchMode, Query, meta_columns, meta_number};
+use crate::rank::{self, RERANK};
 use crate::render::{HitView, ResultsView};
 use crate::schema::{BodyMode, Fields, IndexInfo};
 use crate::snippet::{SNIPPET_CHARS, prefix_chars, snippet};
@@ -11,14 +12,22 @@ use anyhow::{Context, Result};
 use serde::Serialize;
 use serde_json::{Map, Value};
 use tantivy::collector::{Count, TopDocs};
+use tantivy::columnar::DynamicColumn;
 use tantivy::schema::{IndexRecordOption, Value as _};
-use tantivy::{DocAddress, Index, IndexReader, ReloadPolicy, Searcher, TantivyDocument, Term};
+use tantivy::{
+    DocAddress, DocId, Index, IndexReader, ReloadPolicy, Score, Searcher, SegmentReader,
+    TantivyDocument, Term,
+};
 
 #[derive(Debug, Clone)]
 pub struct SearchOptions {
     pub n: usize,
     pub offset: usize,
     pub mode: MatchMode,
+    /// `meta` 數字欄位加權：分數乘上 1 + 權重 × log10(1 + 值)
+    pub boost: Vec<(String, f32)>,
+    /// 第二輪排名（片語、詞距加分）
+    pub rerank: bool,
 }
 
 impl Default for SearchOptions {
@@ -27,8 +36,31 @@ impl Default for SearchOptions {
             n: 10,
             offset: 0,
             mode: MatchMode::Auto,
+            boost: Vec::new(),
+            rerank: true,
         }
     }
+}
+
+/// 解析 `--boost` 的寫法：`stars`、`stars=0.3`、`stars=0.3,forks=0.1`。
+pub fn parse_boost(s: &str) -> Result<Vec<(String, f32)>> {
+    let mut v = Vec::new();
+    for part in s.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let (k, w) = match part.split_once('=') {
+            Some((k, w)) => (
+                k.trim(),
+                w.trim()
+                    .parse::<f32>()
+                    .map_err(|_| anyhow::anyhow!("boost 的權重不是數字：{part}"))?,
+            ),
+            None => (part, 1.0),
+        };
+        if k.is_empty() || !w.is_finite() || w < 0.0 {
+            anyhow::bail!("boost 寫法是 欄位=權重（權重 ≥ 0）：{part}");
+        }
+        v.push((k.to_string(), w));
+    }
+    Ok(v)
 }
 
 /// 索引的統計。
@@ -94,8 +126,23 @@ impl Engine {
         self.searcher().num_docs()
     }
 
+    /// 解析查詢；索引裡沒有的 meta 欄位當一般的詞。
     pub fn parse(&self, text: &str) -> Query {
-        Query::parse(text, self.info.grams)
+        let mut q = Query::parse(text, self.info.grams);
+        let keys = q.meta_keys();
+        if !keys.is_empty() {
+            let s = self.searcher();
+            let known: Vec<String> = keys
+                .into_iter()
+                .filter(|k| {
+                    s.segment_readers()
+                        .iter()
+                        .any(|seg| !meta_columns(seg, k).is_empty())
+                })
+                .collect();
+            q.resolve_meta(self.info.grams, |k| known.iter().any(|x| x == k));
+        }
+        q
     }
 
     /// 搜尋並做摘要。
@@ -105,30 +152,61 @@ impl Engine {
         let s = self.searcher();
         let mut relaxed = false;
         let (mut total, mut top) = (0, Vec::new());
+        let want = opts.offset + opts.n;
+        let limit = if opts.rerank { want.max(RERANK) } else { want }.max(1);
         if !q.is_empty() {
             let run = |all: bool| -> Result<(usize, Vec<(f32, DocAddress)>)> {
                 let tq = q.to_tantivy(&self.fields, all);
-                let c = (
-                    Count,
-                    TopDocs::with_limit(opts.n.max(1))
-                        .and_offset(opts.offset)
-                        .order_by_score(),
-                );
-                Ok(s.search(&*tq, &c)?)
+                let td = TopDocs::with_limit(limit);
+                if opts.boost.is_empty() {
+                    Ok(s.search(&*tq, &(Count, td.order_by_score()))?)
+                } else {
+                    let boosts = opts.boost.clone();
+                    let c = td.tweak_score(move |seg: &SegmentReader| {
+                        let cols: Vec<(Vec<DynamicColumn>, f32)> = boosts
+                            .iter()
+                            .map(|(k, w)| (meta_columns(seg, k), *w))
+                            .collect();
+                        move |doc: DocId, score: Score| {
+                            let mut m = 1.0f32;
+                            for (c, w) in &cols {
+                                let v = meta_number(c, doc).unwrap_or(0.0).max(0.0);
+                                m *= 1.0 + w * (1.0 + v as f32).log10();
+                            }
+                            score * m
+                        }
+                    });
+                    Ok(s.search(&*tq, &(Count, c))?)
+                }
             };
             (total, top) = run(opts.mode != MatchMode::Or)?;
-            if total == 0 && opts.mode == MatchMode::Auto && q.clauses.len() > 1 {
+            if total == 0 && opts.mode == MatchMode::Auto && q.default_groups() > 1 {
                 (total, top) = run(false)?;
                 relaxed = total > 0;
             }
         }
-        if opts.n == 0 {
-            top.clear();
+        // 第二輪：前 RERANK 名讀出文件，片語、詞距加分
+        let mut docs: Vec<Option<Doc>> = vec![None; top.len()];
+        if opts.rerank && q.default_pieces.len() > 1 {
+            let k = top.len().min(RERANK);
+            for i in 0..k {
+                let d = self.doc_at(&s, top[i].1)?;
+                top[i].0 *= rank::bonus(&d, &q.default_pieces);
+                docs[i] = Some(d);
+            }
+            let mut idx: Vec<usize> = (0..k).collect();
+            idx.sort_by(|&a, &b| top[b].0.total_cmp(&top[a].0).then(a.cmp(&b)));
+            let (t2, d2): (Vec<_>, Vec<_>) = idx.iter().map(|&i| (top[i], docs[i].take())).unzip();
+            top.splice(0..k, t2);
+            docs.splice(0..k, d2);
         }
-        let mut hits = Vec::with_capacity(top.len());
-        for (score, addr) in top {
-            let d = self.doc_at(&s, addr)?;
-            hits.push(HitView::new(&d, score, make_snippet(&d, &q.pieces)));
+        let mut hits = Vec::new();
+        for i in opts.offset.min(top.len())..want.min(top.len()) {
+            let d = match docs[i].take() {
+                Some(d) => d,
+                None => self.doc_at(&s, top[i].1)?,
+            };
+            hits.push(HitView::new(&d, top[i].0, make_snippet(&d, &q.pieces)));
         }
         Ok(ResultsView {
             query: text.to_string(),

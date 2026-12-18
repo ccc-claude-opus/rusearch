@@ -43,7 +43,8 @@ rusearch search data/sample.jsonl lean proof search
 ```
 
 - 每個詞都要有；一份都沒有時改成有任一個詞就算（`--and` 不放寬、`--or` 一律任一個）。
-- 排名是 BM25（標題 3、標籤 2、內文 1 加權），摘要裡命中的詞用 `【】` 標出。
+- 排名是 BM25（標題 3、標籤 2、內文 1 加權），再把前 100 筆按「查詢詞照順序相連」（×1.3）
+  和「詞靠得近」（最多 ×1.3）重排；摘要裡命中的詞用 `【】` 標出。
 - 中文、日文、韓文、泰文等不用空白分詞的文字：一字、二字、三字以上都找得到，三字以上要整段相連出現才算
   （「自然數」不會配到「自然」和「然數」分開的文件）。
 - 內文存多少：`--body full`（預設）、`summary`（開頭 300 字）、`none`（不存，摘要改用 `meta.description`）。
@@ -52,8 +53,37 @@ rusearch search data/sample.jsonl lean proof search
 
 ```sh
 rusearch tokenize "東京ﾀﾜｰに行く Ｌｅａｎ４"     # 東京 | 京タ | タワ | ワー | ーに | に行 | 行く | く | lean4
-rusearch tokenize --query "搜尋引擎 數"          # "搜尋@0 引擎@2" | 數*
+rusearch tokenize --query "搜尋引擎 數"          # "搜尋@0 引擎@2" 數*
 ```
+
+### 查詢語法
+
+| 寫法 | 意思 |
+|---|---|
+| `a b` | 每個詞都要有（找不到時放寬成任一個） |
+| `a OR b`、`a \| b`、`a\|b` | 有一個就好；`AND`、`&&` 可寫可不寫 |
+| `+a`、`-b` | 一定要有、有就不要 |
+| `"a b"`、`“a b”`、`「a b」`、`『a b』` | 片語，要照順序相連；`-"a b"` 不要這個片語 |
+| `title:lean`、`title:"proof search"` | 詞（片語）在標題 |
+| `tag:數學` | 有這個標籤（整個標籤比對，不分大小寫） |
+| `site:github.com` | 網址主機是它或它的子網域（`www.` 不算） |
+| `stars:>=100`、`stars:<10`、`year:=2024` | meta 數字比較（`>` `>=` `<` `<=` `=`） |
+| `lean:4`、`license:apache*`、`archived:true` | meta 字串（不分大小寫，可用 `*` `?`）或布林 |
+
+- 冒號前面要是英數、`_`、`-` 組成的名字；索引裡沒有這個 meta 欄位時整串當一般文字
+  （`https://…`、`note: x` 也是一般文字）。
+- 欄位條件都可以加 `-` 排除；只有欄位條件、沒有文字時，列出全部符合的文件。
+- meta 欄位：數字、布林、100 字以內的字串可以查；巢狀物件、陣列、長字串只存不查。
+- `--boost stars`、`--boost stars=0.5,forks=0.2`：分數乘上 `1 + 權重 × log10(1 + 值)`（權重預設 1），
+  沒有這個欄位的文件不加分。
+
+```sh
+rusearch search -i idx 'tactic OR automation -tag:lean3 stars:>=100'
+rusearch search -i idx --boost stars 'site:github.com "theorem prover"'
+rusearch tokenize --query 'title:"build tool" +lean a|b'   # title:"build@0 tool@1" +lean (a | b)
+```
+
+v0.9 改了索引格式（`rusearch-tantivy-2`），舊索引要重建。
 
 ### 抓網頁
 

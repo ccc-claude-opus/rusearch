@@ -2,7 +2,9 @@
 
 use crate::analyzer;
 use crate::doc::Doc;
-use crate::schema::{BodyMode, Fields, IndexInfo, SUMMARY_CHARS, build_schema, site_of};
+use crate::schema::{
+    BodyMode, Fields, IndexInfo, META_FAST_MAX_CHARS, SUMMARY_CHARS, build_schema, site_of,
+};
 use crate::snippet::prefix_chars;
 use crate::tokenize::Grams;
 use anyhow::{Result, bail};
@@ -104,6 +106,7 @@ impl Writer {
             td.add_text(f.tags, d.tags_text());
             for t in &d.tags {
                 td.add_text(f.tag, t);
+                td.add_text(f.tagk, crate::tokenize::normalize(t).trim());
             }
         }
         td.add_text(f.body, &d.body);
@@ -121,6 +124,28 @@ impl Writer {
                 .map(|(k, v)| (k.clone(), OwnedValue::from(v.clone())))
                 .collect();
             td.add_object(f.meta, m);
+            let fast: BTreeMap<String, OwnedValue> = d
+                .meta
+                .iter()
+                .filter(|(k, _)| !k.contains('.'))
+                .filter_map(|(k, v)| {
+                    let v = match v {
+                        serde_json::Value::Number(_) | serde_json::Value::Bool(_) => {
+                            OwnedValue::from(v.clone())
+                        }
+                        serde_json::Value::String(s)
+                            if s.chars().count() <= META_FAST_MAX_CHARS =>
+                        {
+                            OwnedValue::Str(s.to_lowercase())
+                        }
+                        _ => return None,
+                    };
+                    Some((k.clone(), v))
+                })
+                .collect();
+            if !fast.is_empty() {
+                td.add_object(f.metaf, fast);
+            }
         }
         td
     }

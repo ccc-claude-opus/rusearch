@@ -96,6 +96,9 @@ struct SearchReq {
     offset: usize,
     #[serde(default)]
     mode: String,
+    /// `stars=0.3,forks=0.1`
+    #[serde(default)]
+    boost: String,
 }
 
 fn ten() -> usize {
@@ -121,6 +124,8 @@ pub unsafe extern "C" fn search(p: *mut u8, n: usize) -> u32 {
             n: req.n.min(100),
             offset: req.offset.min(10_000),
             mode,
+            boost: rusearch_core::parse_boost(&req.boost)?,
+            ..Default::default()
         };
         with_engine(|e| Ok(serde_json::to_string(&e.search(&req.q, &opts)?)?))
     })())
