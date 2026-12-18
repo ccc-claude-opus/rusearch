@@ -1,0 +1,6 @@
+{
+  "minChars": 80,
+  "mustContainAny": ["lean", "lean4", "lake", "mathlib", "lakefile"],
+  "mustNotContain": ["leanpkg.toml"],
+  "exclude": ["*/issues/*", "*/pull/*"]
+}

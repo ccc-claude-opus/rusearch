@@ -81,6 +81,15 @@ async fn run(
     st: CrawlState,
     every: usize,
 ) -> (Vec<Doc>, Vec<String>, CrawlState, Vec<CrawlState>) {
+    run_with(cfg, st, every, &|_| None).await
+}
+
+async fn run_with(
+    cfg: &CrawlConfig,
+    st: CrawlState,
+    every: usize,
+    accept: &dyn Fn(&Doc) -> Option<String>,
+) -> (Vec<Doc>, Vec<String>, CrawlState, Vec<CrawlState>) {
     let mut docs = Vec::new();
     let mut logs = Vec::new();
     let mut cps = Vec::new();
@@ -88,7 +97,6 @@ async fn run(
         docs.push(d.clone());
         Ok(())
     };
-    let accept = |_: &Doc| None;
     let mut log = |m: &str| logs.push(m.to_string());
     let mut checkpoint = |s: &CrawlState| {
         cps.push(s.clone());
@@ -96,7 +104,7 @@ async fn run(
     };
     let env = CrawlEnv {
         emit: &mut emit,
-        accept: &accept,
+        accept,
         log: &mut log,
         checkpoint_every: every,
         checkpoint: &mut checkpoint,
@@ -208,4 +216,18 @@ async fn polite_per_host_and_parallel_across_hosts() {
 
 fn paths_any(docs: &[Doc]) -> Vec<String> {
     docs.iter().map(|d| d.id.clone()).collect()
+}
+
+#[tokio::test]
+async fn filter_drops_pages_but_follows_links() {
+    let (base, hits) = serve(site()).await;
+    let cfg = config(&base, r#", "filter": {"mustContainAny": ["搜尋引擎", "depth"]}"#);
+    let flt = rusearch::filter::DocFilter::from_value(cfg.filter.as_ref().unwrap()).unwrap();
+    let accept = move |d: &Doc| flt.check(d);
+    let (docs, logs, _, _) = run_with(&cfg, CrawlState::init(&cfg), 0, &accept).await;
+    assert_eq!(paths(&base, &docs), ["/b.html"]);
+    assert!(logs.iter().any(|l| l.starts_with("過濾掉（沒有出現任何必要的詞）")));
+    // 首頁不收，但它連到的 a、a 連到的 c 照樣抓
+    let fetched: Vec<String> = hits.lock().unwrap().iter().map(|h| h.0.clone()).collect();
+    assert!(fetched.contains(&"/c.html".to_string()));
 }

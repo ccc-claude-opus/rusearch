@@ -1,7 +1,9 @@
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use rusearch::doc::{for_each_doc, read_jsonl};
+use rusearch::doc::Doc;
 use rusearch::fetch;
+use rusearch::filter::DocFilter;
 use rusearch::render::{self, ResultsView};
 use rusearch::tokenize::{Grams, tokenize};
 use rusearch::util::human_bytes;
@@ -24,8 +26,9 @@ enum Cmd {
     Search(SearchRaw),
     /// 從文件 JSONL 建索引
     Index {
-        /// 文件 JSONL（`-` 是標準輸入）
-        file: PathBuf,
+        /// 文件 JSONL，可以多個（`-` 是標準輸入）；同一個 id 以後面的為準
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
         /// 索引目錄
         #[arg(short = 'o', long = "out")]
         out: PathBuf,
@@ -38,6 +41,23 @@ enum Cmd {
         /// 建索引的記憶體上限（MB）
         #[arg(long, default_value_t = DEFAULT_HEAP >> 20)]
         heap_mb: usize,
+        /// 過濾條件檔，不符合的文件不收
+        #[arg(long)]
+        filter: Option<PathBuf>,
+    },
+    /// 用過濾條件篩選文件 JSONL
+    Filter {
+        /// 過濾條件檔（條件本身，或含 filter 的爬蟲設定檔）
+        config: PathBuf,
+        /// 文件 JSONL，可以多個
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+        /// 留下的文件
+        #[arg(short = 'o', long = "out")]
+        out: PathBuf,
+        /// 印出每份不收的文件和原因
+        #[arg(long)]
+        verbose: bool,
     },
     /// 文件數、詞數、大小
     Stats {
@@ -201,18 +221,26 @@ fn run(cli: Cli) -> Result<()> {
     match cli.cmd {
         Cmd::Search(a) => cmd_search(parse_search(a.args)?),
         Cmd::Index {
-            file,
+            files,
             out,
             body,
             grams,
             heap_mb,
+            filter,
         } => cmd_index(
-            &file,
+            &files,
             &out,
             BodyMode::parse(&body)?,
             parse_grams(&grams)?,
             heap_mb << 20,
+            filter.as_deref().map(load_filter).transpose()?,
         ),
+        Cmd::Filter {
+            config,
+            files,
+            out,
+            verbose,
+        } => cmd_filter(&load_filter(&config)?, &files, &out, verbose),
         Cmd::Stats { index, json } => cmd_stats(&index, json),
         Cmd::Get { index, id } => {
             let e = Engine::open(&index)?;
@@ -328,9 +356,10 @@ fn cmd_crawl(
     if let Some(n) = concurrency {
         cfg.concurrency = n;
     }
-    if cfg.filter.is_some() {
-        bail!("設定檔的 filter 從 v0.6 起支援");
-    }
+    let flt = match &cfg.filter {
+        Some(v) => DocFilter::from_value(v).context("設定檔的 filter 有誤")?,
+        None => DocFilter::default(),
+    };
     let mut st = CrawlState::init(&cfg);
     if let Some(sp) = state
         && sp.exists()
@@ -358,7 +387,7 @@ fn cmd_crawl(
         }
         Ok(())
     };
-    let accept = |_: &rusearch::doc::Doc| None;
+    let accept = |d: &rusearch::doc::Doc| flt.check(d);
     let mut log = |m: &str| {
         if !quiet {
             eprintln!("{m}");
@@ -462,7 +491,68 @@ fn parse_grams(s: &str) -> Result<Grams> {
     })
 }
 
-fn cmd_index(file: &Path, out: &Path, body: BodyMode, grams: Grams, heap: usize) -> Result<()> {
+fn load_filter(p: &Path) -> Result<DocFilter> {
+    let text =
+        std::fs::read_to_string(p).with_context(|| format!("讀不到過濾條件 {}", p.display()))?;
+    DocFilter::from_config_json(&text).with_context(|| format!("過濾條件 {} 有誤", p.display()))
+}
+
+/// 依序讀每個 JSONL 檔的文件（`-` 是標準輸入）。
+fn each_doc(files: &[PathBuf], mut f: impl FnMut(Doc) -> Result<()>) -> Result<()> {
+    for file in files {
+        if file.as_os_str() == "-" {
+            for d in read_jsonl(file)? {
+                f(d)?;
+            }
+        } else {
+            for_each_doc(file, &mut f)?;
+        }
+    }
+    Ok(())
+}
+
+fn cmd_filter(flt: &DocFilter, files: &[PathBuf], out: &Path, verbose: bool) -> Result<()> {
+    use std::io::Write;
+    let mut w = std::io::BufWriter::new(
+        std::fs::File::create(out).with_context(|| format!("寫不了 {}", out.display()))?,
+    );
+    let (mut kept, mut dropped) = (0usize, 0usize);
+    let mut reasons: std::collections::HashMap<String, usize> = Default::default();
+    each_doc(files, |d| {
+        match flt.check(&d) {
+            None => {
+                writeln!(w, "{}", d.to_json_line())?;
+                kept += 1;
+            }
+            Some(why) => {
+                if verbose {
+                    eprintln!("不收 {}：{why}", d.id);
+                }
+                let key = why.split('（').next().unwrap_or(&why).to_string();
+                *reasons.entry(key).or_default() += 1;
+                dropped += 1;
+            }
+        }
+        Ok(())
+    })?;
+    w.flush()?;
+    println!("收 {kept} 份，不收 {dropped} 份");
+    let mut rs: Vec<_> = reasons.into_iter().collect();
+    rs.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    for (k, n) in rs {
+        println!("  {k}：{n}");
+    }
+    Ok(())
+}
+
+fn cmd_index(
+    files: &[PathBuf],
+    out: &Path,
+    body: BodyMode,
+    grams: Grams,
+    heap: usize,
+    filter: Option<DocFilter>,
+) -> Result<()> {
     if out.exists() {
         let is_index = out.join("meta.json").exists();
         let empty = std::fs::read_dir(out)?.next().is_none();
@@ -480,12 +570,16 @@ fn cmd_index(file: &Path, out: &Path, body: BodyMode, grams: Grams, heap: usize)
     let t0 = Instant::now();
     let dir = tantivy_dir::mmap(out)?;
     let mut w = Writer::create(dir, grams, body, heap)?;
-    if file.as_os_str() == "-" {
-        for d in read_jsonl(file)? {
-            w.add(&d)?;
+    let mut skipped = 0usize;
+    each_doc(files, |d| {
+        if filter.as_ref().is_some_and(|f| !f.accepts(&d)) {
+            skipped += 1;
+            return Ok(());
         }
-    } else {
-        for_each_doc(file, |d| w.add(&d))?;
+        w.add(&d)
+    })?;
+    if filter.is_some() {
+        eprintln!("過濾掉 {skipped} 份");
     }
     w.commit()?;
     w.merge_all()?;

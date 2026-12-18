@@ -93,6 +93,27 @@ rusearch index pages.jsonl -o idx
 - 有 `--state` 時每 20 頁存一次狀態（進行中的網址也記下來），中斷後再跑同一個指令接著爬，輸出附加到同一個檔案。
 - `<meta name=robots>` 的 noindex 不收、nofollow 不跟連結；轉址後的網址也要符合條件。
 
+### 過濾條件
+
+爬的時候（設定檔的 `filter`）、事後（`filter` 指令）或建索引時（`index --filter`）都能用同一份條件：
+
+```sh
+rusearch filter config/filter-lean.json pages.jsonl -o kept.jsonl --verbose
+rusearch index pages.jsonl more.jsonl -o idx --filter config/filter-lean.json
+```
+
+| 欄位 | 意思 |
+|---|---|
+| `minChars` / `maxChars` | 標題加內文的字數下限 / 上限 |
+| `mustContainAny` / `mustContainAll` / `mustNotContain` | 至少一個詞 / 每個詞 / 任何一個就不收 |
+| `include` / `exclude` | 網址樣式 |
+| `languages` | 頁面語言（`meta.lang`），`zh` 也接受 `zh-TW`；沒有 lang 的照收 |
+| `tagsAny` | 至少有其中一個標籤 |
+| `meta` / `metaMin` | `meta` 欄位符合樣式（`{"language": "Lean*"}`）/ 數值下限（`{"stars": 10}`） |
+
+詞的比對和搜尋一樣先正規化：英文以詞為單位（`lean` 不配 `leanprover`），中日韓等要整段連續出現
+（「搜尋引擎」不配「搜尋。引擎」）。
+
 ### 給 rucloud 網站用
 
 ```sh
@@ -116,6 +137,7 @@ node scripts/wasm-smoke.mjs target/wasm32-unknown-unknown/wasm/rusearch_wasm.was
 | `src/main.rs` | 命令列 |
 | `src/fetch.rs` | 抓網頁（reqwest）、編碼判斷、回應轉文件 |
 | `src/crawl.rs`、`src/robots.rs`、`src/glob.rs` | 爬蟲、robots.txt、網址樣式 |
+| `src/filter.rs` | 過濾條件 |
 | `src/html.rs`、`src/urlx.rs`、`src/util.rs` | HTML 轉文字、URL 正規化、日期等工具 |
 
 ## 授權

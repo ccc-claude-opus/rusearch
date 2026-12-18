@@ -88,7 +88,7 @@ v0.2 自己寫的引擎和它用同一個分詞器比較（8.2 萬份中文文�
 - tokio：每個主機一條佇列、遵守延遲與 robots.txt（含 Crawl-delay），不同主機同時抓；廣度優先、去重、`--state` 續爬。
 - 用測試裡的本機假網站測。
 
-### v0.6 過濾條件
+### v0.6 過濾條件 ✅
 - `minChars`、`maxChars`、`mustContainAny`、`mustContainAll`、`mustNotContain`、`include`、`exclude`、`languages`、`tagsAny`、`meta`、`metaMin`。
 - 用在爬蟲的 `filter`、`filter` 指令、`index --filter`。
 

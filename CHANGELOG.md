@@ -1,5 +1,14 @@
 # 變更紀錄
 
+## v0.6 — 過濾條件
+- 條件欄位同 leansearch：`minChars`、`maxChars`、`mustContainAny`、`mustContainAll`、`mustNotContain`、`include`、
+  `exclude`、`languages`、`tagsAny`、`meta`、`metaMin`；拼錯欄位會報錯。
+- 詞的比對用同一個分詞器：英文等以詞為單位，中日韓泰等整段要連續出現（不跨標點）。
+- 用在三個地方：爬蟲設定檔的 `filter`（不收但連結照跟）、`rusearch filter 條件 文件… -o 輸出 [--verbose]`
+  （印出收幾份、不收的原因統計）、`rusearch index … --filter 條件`。
+- `index` 可以一次給多個 JSONL 檔。
+- 範例：`config/filter-lean.json`。
+
 ## v0.5 — 爬蟲
 - `rusearch crawl 設定檔.json -o 輸出.jsonl [--state 狀態檔] [--max-pages N] [--concurrency N] [--quiet]`。
 - 設定檔欄位同 leansearch（`seeds`、`allowHosts`、`include`、`exclude`、`maxPages`、`maxDepth`、`maxQueue`、`delayMs`、

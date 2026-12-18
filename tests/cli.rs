@@ -113,3 +113,56 @@ fn extract_then_index() {
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["hits"][0]["id"], "https://ex.jp/w/a.html");
 }
+
+#[test]
+fn filter_and_index_filter() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = |n: &str| dir.path().join(n).to_str().unwrap().to_string();
+    std::fs::write(
+        p("f.json"),
+        r#"{"mustContainAny": ["搜尋引擎", "rust"], "exclude": ["*/skip/*"]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        p("a.jsonl"),
+        r#"{"id": "1", "url": "https://a.org/1", "title": "Rust 筆記", "body": "x"}
+{"id": "2", "url": "https://a.org/2", "title": "搜尋。引擎", "body": "y"}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        p("b.jsonl"),
+        r#"{"id": "3", "url": "https://a.org/skip/3", "title": "rust", "body": ""}
+{"id": "4", "url": "https://a.org/4", "title": "做一個搜尋引擎", "body": ""}
+"#,
+    )
+    .unwrap();
+    let out = run(&[
+        "filter",
+        &p("f.json"),
+        &p("a.jsonl"),
+        &p("b.jsonl"),
+        "-o",
+        &p("kept.jsonl"),
+    ]);
+    assert!(out.starts_with("收 2 份，不收 2 份"), "{out}");
+    let kept = std::fs::read_to_string(p("kept.jsonl")).unwrap();
+    let ids: Vec<String> = kept
+        .lines()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(ids, ["1", "4"]);
+
+    run(&[
+        "index",
+        &p("a.jsonl"),
+        &p("b.jsonl"),
+        "-o",
+        &p("idx"),
+        "--filter",
+        &p("f.json"),
+    ]);
+    let s: serde_json::Value =
+        serde_json::from_str(&run(&["stats", "-i", &p("idx"), "--json"])).unwrap();
+    assert_eq!(s["docs"], 2);
+}
