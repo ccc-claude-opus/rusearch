@@ -7,6 +7,7 @@
 //! load(p, n)              // 載入索引包（RSPACK01）；回傳 0 成功，否則看 out
 //! search(p, n)            // 參數 JSON：{"q":"…","n":10,"offset":0,"mode":"auto|and|or"}
 //! doc(p, n)               // 參數是文件 id（UTF-8）
+//! export(p, n)          // 參數 JSON：{"q":"…","max":1000,"boost":"stars"}；結果是 JSONL（leansearch-export/1）
 //! stats()
 //! out_ptr(), out_len()    // 上一個呼叫的結果（JSON，UTF-8）
 //! ```
@@ -141,6 +142,41 @@ pub unsafe extern "C" fn doc(p: *mut u8, n: usize) -> u32 {
     finish((|| {
         let id = std::str::from_utf8(&b)?;
         with_engine(|e| Ok(serde_json::to_string(&e.get(id)?)?))
+    })())
+}
+
+#[derive(Deserialize)]
+struct ExportReq {
+    #[serde(default)]
+    q: String,
+    #[serde(default = "thousand")]
+    max: usize,
+    #[serde(default)]
+    boost: String,
+}
+
+fn thousand() -> usize {
+    1000
+}
+
+/// 匯出；結果是 JSONL。
+///
+/// # Safety
+/// 同 [`load`]。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn export(p: *mut u8, n: usize) -> u32 {
+    let b = unsafe { take(p, n) };
+    finish((|| {
+        let req: ExportReq = serde_json::from_slice(&b)?;
+        let boost = rusearch_core::parse_boost(&req.boost)?;
+        with_engine(|e| {
+            let mut s = String::new();
+            for r in e.export(&req.q, req.max, &boost)? {
+                s.push_str(&serde_json::to_string(&r)?);
+                s.push('\n');
+            }
+            Ok(s)
+        })
     })())
 }
 

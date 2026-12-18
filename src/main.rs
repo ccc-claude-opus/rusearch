@@ -123,6 +123,22 @@ enum Cmd {
         index: PathBuf,
         id: String,
     },
+    /// 匯出搜尋結果（leansearch-export/1 JSONL，給 rupm 之類的網站）
+    Export {
+        #[arg(short = 'i', long = "index")]
+        index: PathBuf,
+        /// 輸出檔（預設標準輸出）
+        #[arg(short = 'o', long = "out")]
+        out: Option<PathBuf>,
+        /// 最多幾筆
+        #[arg(long, default_value_t = 100_000)]
+        max: usize,
+        /// meta 數字欄位加權：`stars`、`stars=0.3,forks=0.1`，可以多次
+        #[arg(long)]
+        boost: Vec<String>,
+        /// 查詢（空白就是全部）
+        query: Vec<String>,
+    },
     /// 把索引打包成一個檔案（給 rucloud 網站）
     Pack {
         #[arg(short = 'i', long = "index")]
@@ -362,6 +378,33 @@ fn run(cli: Cli) -> Result<()> {
             match e.get(&id)? {
                 Some(d) => println!("{}", d.to_json_line()),
                 None => bail!("沒有 id 為 {id} 的文件"),
+            }
+            Ok(())
+        }
+        Cmd::Export {
+            index,
+            out,
+            max,
+            boost,
+            query,
+        } => {
+            let e = Engine::open(&index)?;
+            let mut b = Vec::new();
+            for x in &boost {
+                b.extend(rusearch::parse_boost(x)?);
+            }
+            let rows = e.export(&query.join(" "), max, &b)?;
+            let mut text = String::new();
+            for r in &rows {
+                text.push_str(&serde_json::to_string(r)?);
+                text.push('\n');
+            }
+            match out {
+                Some(p) => {
+                    std::fs::write(&p, text).with_context(|| format!("寫不了 {}", p.display()))?;
+                    eprintln!("匯出 {} 筆 → {}", rows.len(), p.display());
+                }
+                None => print!("{text}"),
             }
             Ok(())
         }

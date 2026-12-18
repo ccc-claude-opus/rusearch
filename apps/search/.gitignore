@@ -1,0 +1,5 @@
+# ./build.sh 產生
+src/rusearch.wasm
+src/index.bin
+.rucloud/
+.wrangler/

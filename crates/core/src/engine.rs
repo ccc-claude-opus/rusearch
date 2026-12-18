@@ -63,6 +63,40 @@ pub fn parse_boost(s: &str) -> Result<Vec<(String, f32)>> {
     Ok(v)
 }
 
+/// [`Engine::ranked`] 的結果。
+pub struct Ranked {
+    pub query: Query,
+    pub total: usize,
+    pub relaxed: bool,
+    pub docs: Vec<(f32, Doc)>,
+}
+
+/// 一次最多匯出幾筆。
+pub const EXPORT_MAX: usize = 100_000;
+
+/// 一份文件的匯出紀錄（`leansearch-export/1`）。
+pub fn export_record(d: &Doc, score: f32) -> Value {
+    let m = |k: &str| d.meta.get(k).cloned().unwrap_or(Value::Null);
+    let description = match d.meta.get("description").and_then(|v| v.as_str()) {
+        Some(s) if !s.trim().is_empty() => s.to_string(),
+        _ => d.body.chars().take(300).collect::<String>(),
+    };
+    serde_json::json!({
+        "id": d.id,
+        "url": d.url,
+        "title": d.title,
+        "tags": d.tags,
+        "description": description,
+        "stars": m("stars"),
+        "forks": m("forks"),
+        "lean": m("lean"),
+        "toolchain": m("toolchain"),
+        "license": m("license"),
+        "updated": m("pushedAt"),
+        "score": (score as f64 * 1000.0).round() / 1000.0,
+    })
+}
+
 /// 索引的統計。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -148,15 +182,38 @@ impl Engine {
     /// 搜尋並做摘要。
     pub fn search(&self, text: &str, opts: &SearchOptions) -> Result<ResultsView> {
         let t0 = now_ms();
+        let r = self.ranked(text, opts, false)?;
+        let hits = r
+            .docs
+            .iter()
+            .map(|(score, d)| HitView::new(d, *score, make_snippet(d, &r.query.pieces)))
+            .collect::<Vec<_>>();
+        Ok(ResultsView {
+            query: text.to_string(),
+            total: r.total,
+            relaxed: r.relaxed,
+            offset: opts.offset,
+            count: hits.len(),
+            took_ms: ((now_ms() - t0) * 100.0).round() / 100.0,
+            hits,
+        })
+    }
+
+    /// 排好名的文件（`offset..offset+n`）。`all_if_empty` 時空查詢等於全部文件（匯出用）。
+    pub fn ranked(&self, text: &str, opts: &SearchOptions, all_if_empty: bool) -> Result<Ranked> {
         let q = self.parse(text);
         let s = self.searcher();
         let mut relaxed = false;
         let (mut total, mut top) = (0, Vec::new());
         let want = opts.offset + opts.n;
         let limit = if opts.rerank { want.max(RERANK) } else { want }.max(1);
-        if !q.is_empty() {
+        if !q.is_empty() || all_if_empty {
             let run = |all: bool| -> Result<(usize, Vec<(f32, DocAddress)>)> {
-                let tq = q.to_tantivy(&self.fields, all);
+                let tq: Box<dyn tantivy::query::Query> = if q.is_empty() {
+                    Box::new(tantivy::query::AllQuery)
+                } else {
+                    q.to_tantivy(&self.fields, all)
+                };
                 let td = TopDocs::with_limit(limit);
                 if opts.boost.is_empty() {
                     Ok(s.search(&*tq, &(Count, td.order_by_score()))?)
@@ -200,23 +257,35 @@ impl Engine {
             top.splice(0..k, t2);
             docs.splice(0..k, d2);
         }
-        let mut hits = Vec::new();
+        let mut out = Vec::new();
         for i in opts.offset.min(top.len())..want.min(top.len()) {
             let d = match docs[i].take() {
                 Some(d) => d,
                 None => self.doc_at(&s, top[i].1)?,
             };
-            hits.push(HitView::new(&d, top[i].0, make_snippet(&d, &q.pieces)));
+            out.push((top[i].0, d));
         }
-        Ok(ResultsView {
-            query: text.to_string(),
+        Ok(Ranked {
+            query: q,
             total,
             relaxed,
-            offset: opts.offset,
-            count: hits.len(),
-            took_ms: ((now_ms() - t0) * 100.0).round() / 100.0,
-            hits,
+            docs: out,
         })
+    }
+
+    /// 匯出（格式 `leansearch-export/1`，見 doc/api.md）：一份文件一個 JSON 物件。
+    /// `text` 空白時匯出全部；`max` 最多 [`EXPORT_MAX`]。
+    pub fn export(&self, text: &str, max: usize, boost: &[(String, f32)]) -> Result<Vec<Value>> {
+        let opts = SearchOptions {
+            n: max.min(EXPORT_MAX),
+            boost: boost.to_vec(),
+            ..Default::default()
+        };
+        let r = self.ranked(text, &opts, true)?;
+        Ok(r.docs
+            .iter()
+            .map(|(score, d)| export_record(d, *score))
+            .collect())
     }
 
     /// 用 id 取一份文件。

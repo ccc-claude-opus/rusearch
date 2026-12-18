@@ -1,0 +1,17 @@
+// rusearch 搜尋網站：Worker（JS）＋ rusearch-wasm。rucloud 和 Cloudflare Workers 都能跑。
+// 先跑 ./build.sh 產生 src/rusearch.wasm 和 src/index.bin（索引包）。
+{
+  "name": "rusearch",
+  "main": "src/worker.js",
+  "compatibility_date": "2025-11-01",
+  "rules": [
+    { "type": "CompiledWasm", "globs": ["**/*.wasm"] },
+    { "type": "Data", "globs": ["**/*.bin"] }
+  ],
+  "vars": {
+    "SITE_TITLE": "rusearch",
+    // 索引放 R2 時：打開下面的 r2_buckets，INDEX_KEY 是物件名稱；沒有 INDEX 綁定就用 src/index.bin
+    "INDEX_KEY": "index.pack"
+  }
+  // "r2_buckets": [{ "binding": "INDEX", "bucket_name": "rusearch-index" }]
+}

@@ -201,12 +201,41 @@ rusearch index pages.jsonl more.jsonl -o idx --filter config/filter-lean.json
 詞的比對和搜尋一樣先正規化：英文以詞為單位（`lean` 不配 `leanprover`），中日韓等要整段連續出現
 （「搜尋引擎」不配「搜尋。引擎」）。
 
-### 給 rucloud 網站用
+### 匯出
 
 ```sh
-rusearch pack -i idx -o search.pack    # 把索引打包成一個檔案，Worker 載入它來搜尋
-node scripts/wasm-smoke.mjs target/wasm32-unknown-unknown/wasm/rusearch_wasm.wasm search.pack 搜尋 lean
+rusearch export -i idx -o packages.jsonl --boost stars     # 全部，依星數排（leansearch-export/1）
+rusearch export -i idx --max 200 tag:lean4 'stars:>=10'    # 印到標準輸出
 ```
+
+一行一筆：`id`、`url`、`title`、`tags`、`description`（`meta.description`，沒有就取內文前 300 字）、
+`stars`、`forks`、`lean`、`toolchain`、`license`（`meta` 同名欄位）、`updated`（`meta.pushedAt`）、`score`；沒有的值是 `null`。
+
+### 搜尋網站（rucloud）
+
+[`apps/search/`](apps/search/) 是 Cloudflare Workers 寫法的網站：Worker（JS）載入 rusearch-wasm 和索引包，
+在 rucloud 上跑，也能 `wrangler deploy` 到 Cloudflare。
+
+```sh
+rustup target add wasm32-unknown-unknown
+apps/search/build.sh 文件.jsonl…          # 產生 src/rusearch.wasm、src/index.bin（沒給檔案時用 data/sample.jsonl）
+rucloud dev apps/search                   # http://localhost:8787
+apps/search/test.sh                       # 整合測試
+```
+
+| 路徑 | 內容 |
+|---|---|
+| `/` | 搜尋頁（HTML，不用 JavaScript），`/?q=…&offset=…&boost=stars` |
+| `/api/search?q=…&n=10&offset=0&mode=auto\|and\|or&boost=stars=0.3` | 搜尋結果 JSON |
+| `/api/doc?id=…` | 一份文件；沒有時 404 |
+| `/api/stats` | 文件數、分段、索引格式、索引從哪裡載入 |
+| `/api/export?q=…&max=1000&boost=stars` | 匯出 JSONL（同上） |
+| `/health` | `ok` |
+
+`/search`、`/doc`、`/stats`、`/export` 也可以（同 leansearch）。索引大時放 R2：打開 `wrangler.jsonc` 裡的 `r2_buckets`
+（綁定 `INDEX`，物件名稱 `INDEX_KEY`），`src/index.bin` 留空檔，再用 `rucloud r2 object put` 或 `wrangler r2 object put` 上傳。
+
+只測 wasm：`node scripts/wasm-smoke.mjs apps/search/src/rusearch.wasm apps/search/src/index.bin 搜尋 lean`。
 
 ## 程式結構
 
@@ -215,15 +244,18 @@ node scripts/wasm-smoke.mjs target/wasm32-unknown-unknown/wasm/rusearch_wasm.was
 | `crates/core/src/tokenize.rs` | Unicode 分詞：NFKC、大小寫折疊、不分詞文字的 n 字詞 |
 | `crates/core/src/analyzer.rs` | 把分詞器接到 Tantivy |
 | `crates/core/src/schema.rs` | 欄位、索引設定（n 字切法、內文存法） |
-| `crates/core/src/query.rs` | 查詢 → Tantivy 查詢（一字前綴、多字片語、三欄加權） |
-| `crates/core/src/engine.rs` | 開索引、搜尋、取文件、統計 |
+| `crates/core/src/query.rs` | 查詢語法 → Tantivy 查詢（一字前綴、多字片語、三欄加權、欄位與 meta 條件） |
+| `crates/core/src/rank.rs` | 第二輪排名（片語、詞距） |
+| `crates/core/src/engine.rs` | 開索引、搜尋、boost、匯出、取文件、統計 |
 | `crates/core/src/writer.rs` | 建索引、同 id 取代、刪除、合併分段 |
 | `crates/core/src/pack.rs` | 索引包（給 wasm） |
 | `crates/core/src/snippet.rs`、`render.rs`、`doc.rs` | 摘要、輸出、文件 JSONL |
-| `crates/wasm/src/lib.rs` | wasm 介面（`load`、`search`、`doc`、`stats`） |
+| `crates/core/src/glob.rs` | 網址、meta 字串的 `*` `?` 樣式 |
+| `crates/wasm/src/lib.rs` | wasm 介面（`load`、`search`、`doc`、`export`、`stats`） |
+| `apps/search/` | rucloud 搜尋網站（Worker、建置與測試腳本） |
 | `src/main.rs` | 命令列 |
 | `src/fetch.rs` | 抓網頁（reqwest）、編碼判斷、回應轉文件 |
-| `src/crawl.rs`、`src/robots.rs`、`src/glob.rs` | 爬蟲、robots.txt、網址樣式 |
+| `src/crawl.rs`、`src/robots.rs` | 爬蟲、robots.txt |
 | `src/filter.rs` | 過濾條件 |
 | `src/github.rs` | GitHub 轉接器 |
 | `src/refresh.rs` | 用條件請求重新檢查網頁 |

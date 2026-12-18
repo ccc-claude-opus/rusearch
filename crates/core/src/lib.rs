@@ -16,7 +16,7 @@ pub mod snippet;
 pub mod tokenize;
 pub mod writer;
 
-pub use engine::{Engine, SearchOptions, parse_boost};
+pub use engine::{EXPORT_MAX, Engine, SearchOptions, export_record, parse_boost};
 pub use query::{MatchMode, Query};
 pub use schema::BodyMode;
 pub use tokenize::Grams;

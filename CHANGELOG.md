@@ -1,5 +1,15 @@
 # 變更紀錄
 
+## v0.10 — rucloud 搜尋網站
+- `apps/search/`：Cloudflare Workers 寫法（`wrangler.jsonc` + `src/worker.js`），`import` 載入 `rusearch.wasm`
+  （CompiledWasm）和索引包 `index.bin`（Data）；有 R2 綁定 `INDEX` 時改從 R2 讀。
+- 路徑：`/`（搜尋頁，不用 JavaScript）、`/api/search`、`/api/doc`、`/api/stats`、`/api/export`、`/health`；
+  `/search` 等不加 `/api` 也可以。錯誤是 `{"error":…}`（400、404、405、500），API 有 CORS。
+- `rusearch export`、wasm `export`：`leansearch-export/1` JSONL；空查詢匯出全部，可以 `--boost`。
+- `apps/search/build.sh`（建 wasm、索引包）、`apps/search/test.sh`（17 項整合測試）。
+- 在 rucloud 1.8.0 `rucloud dev` 上跑過：內附索引、R2 索引兩種都全部通過。2 萬份文件（28 MB）的索引包 23.7 MB，
+  wasm 載入 69 ms、記憶體 49 MB，查詢 4–23 ms（Node 22）。
+
 ## v0.9 — 查詢語法與排名
 - 查詢語法：`OR`／`|`、`+詞`、`-詞`、片語（`""`、`“”`、`「」`、`『』`）、`title:`、`tag:`、`site:`、
   meta 條件（`stars:>=100`、`license:apache*`、`archived:true`）；索引裡沒有的 meta 欄位名當一般文字。

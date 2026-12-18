@@ -104,7 +104,7 @@ v0.2 自己寫的引擎和它用同一個分詞器比較（8.2 萬份中文文�
 - `OR`、`+詞`、`-詞`、`"片語"`、`title:`、`tag:`、`site:`、meta 條件（`stars:>=100`、`license:apache*`）、`--boost 欄位=權重`。
 - meta 改成可查的 JSON 欄（fast field）。
 
-### v0.10 rucloud 網站
+### v0.10 rucloud 網站 ✅
 - `apps/search/`：Worker（JS）＋ rusearch-wasm；`/`（搜尋頁）、`/api/search`、`/api/doc`、`/api/stats`、`/api/export`（leansearch-export/1）、`/health`。
 - 索引包放應用資料夾或 R2（`rusearch pack` 產生）。
 - `rucloud dev` 跑整合測試；同一份程式也能 `wrangler deploy`。
